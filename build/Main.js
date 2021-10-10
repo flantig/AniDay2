@@ -41,7 +41,7 @@ var discordToken = require('../config.json').discordToken;
 require("reflect-metadata");
 var discord_js_1 = require("discord.js");
 var discordx_1 = require("discordx");
-var monfun = require("../helpers/mongo");
+var monfun = require("./helpers/mongo.ts");
 var client = new discordx_1.Client({
     prefix: "!",
     intents: [
