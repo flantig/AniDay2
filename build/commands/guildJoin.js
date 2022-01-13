@@ -44,6 +44,7 @@ var __generator = (this && this.__generator) || function (thisArg, body) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.BotGuildUpdater = void 0;
 var discordx_1 = require("discordx");
+var clientSettings_1 = require("../helpers/clientSettings");
 var monfun = require("../helpers/mongo");
 var BotGuildUpdater = /** @class */ (function () {
     function BotGuildUpdater() {
@@ -60,16 +61,9 @@ var BotGuildUpdater = /** @class */ (function () {
         return __awaiter(this, void 0, void 0, function () {
             return __generator(this, function (_b) {
                 switch (_b.label) {
-                    case 0: return [4 /*yield*/, client.initApplicationCommands({
-                            guild: { log: true },
-                            global: { log: true },
-                        })];
+                    case 0: return [4 /*yield*/, (0, clientSettings_1.initialize)()];
                     case 1:
                         _b.sent();
-                        return [4 /*yield*/, client.initApplicationPermissions()];
-                    case 2:
-                        _b.sent();
-                        console.log("" + __dirname);
                         return [2 /*return*/];
                 }
             });
