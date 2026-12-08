@@ -6,6 +6,12 @@ const (
 	MediaTypeAnime   = "ANIME"
 	MediaTypeManga   = "MANGA"
 	MediaTypeUnknown = "UNKNOWN"
+
+	MethodCommunity = "community"
+
+	SubmissionStatusPending  = "pending"
+	SubmissionStatusApproved = "approved"
+	SubmissionStatusRejected = "rejected"
 )
 
 type Entry struct {
@@ -45,4 +51,57 @@ type Subscription struct {
 	NSFWEnabled    bool
 	LastPostedDate string
 	UpdatedAt      time.Time
+}
+
+type Submission struct {
+	ID              int64
+	Status          string
+	Month           int
+	Day             int
+	DayKey          string
+	PendingKey      string
+	SHA256          string
+	PHash           string
+	Width           int
+	Height          int
+	IsNSFW          bool
+	SubmitterID     string
+	SubmitterName   string
+	SourceGuildID   string
+	Title           string
+	MediaType       string
+	AniListID       int
+	AniListURL      string
+	Description     string
+	Score           string
+	Genres          []string
+	Episodes        int
+	Chapters        int
+	ReviewChannelID string
+	ReviewMessageID string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type AniListMedia struct {
+	ID           int      `json:"id"`
+	Title        string   `json:"title"`
+	MediaType    string   `json:"media_type"`
+	SiteURL      string   `json:"site_url"`
+	Description  string   `json:"description"`
+	AverageScore int      `json:"average_score"`
+	Genres       []string `json:"genres"`
+	Episodes     int      `json:"episodes"`
+	Chapters     int      `json:"chapters"`
+	IsAdult      bool     `json:"is_adult"`
+}
+
+type R2UsageStatus struct {
+	MonthKey        string
+	StoredBytes     int64
+	MaxStorageBytes int64
+	ClassAOps       int64
+	MaxClassAOps    int64
+	ClassBOps       int64
+	MaxClassBOps    int64
 }

@@ -8,17 +8,28 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/flantig/AniDay2/internal/helpers"
+	"github.com/flantig/AniDay2/internal/models"
 	"github.com/flantig/AniDay2/internal/store"
 )
 
 const interactionTimeout = 10 * time.Second
 
+// AniListClient defines the AniList lookup methods used by /submit and review modals.
+type AniListClient interface {
+	LookupByID(ctx context.Context, id int) (*models.AniListMedia, error)
+	LookupByTitle(ctx context.Context, title, mediaType string) (*models.AniListMedia, error)
+}
+
 type Handler struct {
-	DB          *store.DB
-	Blobs       store.BlobStore
-	PostHourUTC int
-	Now         func() time.Time
-	Logger      *log.Logger
+	DB              *store.DB
+	Blobs           store.BlobStore
+	AniList         AniListClient
+	SubmitLimiter   *RateLimiter
+	ReviewChannelID string
+	OwnerUserID     string
+	PostHourUTC     int
+	Now             func() time.Time
+	Logger          *log.Logger
 }
 
 // HandleCommand routes an ApplicationCommand interaction to its handler by
@@ -36,6 +47,8 @@ func (h *Handler) HandleCommand(s *discordgo.Session, i *discordgo.InteractionCr
 		h.handleAuto(s, i)
 	case "nsfw":
 		h.handleNSFW(s, i)
+	case "submit":
+		h.handleSubmit(s, i)
 	}
 }
 

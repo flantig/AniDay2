@@ -22,8 +22,39 @@ func (m *memoryBlobStore) Read(_ context.Context, _ string) ([]byte, error) {
 	return []byte("img"), nil
 }
 
+func (m *memoryBlobStore) Put(_ context.Context, _ string, _ []byte) (bool, error) {
+	return true, nil
+}
+
+func (m *memoryBlobStore) Delete(_ context.Context, _ string) error {
+	return nil
+}
+
+func (m *memoryBlobStore) Exists(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
+
+func (m *memoryBlobStore) PutPending(_ context.Context, _ string, _ []byte) error {
+	return nil
+}
+
+func (m *memoryBlobStore) ReadPending(_ context.Context, _ string) ([]byte, error) {
+	return []byte("img"), nil
+}
+
+func (m *memoryBlobStore) DeletePending(_ context.Context, _ string) error {
+	return nil
+}
+
 func (m *memoryBlobStore) PublicURL(key string) string {
 	return m.publicBaseURL + "/" + key
+}
+
+func (m *memoryBlobStore) TryPublicURL(_ context.Context, key string) (string, error) {
+	if m.publicBaseURL == "" {
+		return "", nil
+	}
+	return m.PublicURL(key), nil
 }
 
 func (m *memoryBlobStore) UsesPublicURL() bool {

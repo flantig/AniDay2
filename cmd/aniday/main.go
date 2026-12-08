@@ -2,31 +2,19 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/flantig/AniDay2/internal/anilist"
 	"github.com/flantig/AniDay2/internal/commands"
 	"github.com/flantig/AniDay2/internal/events"
 	"github.com/flantig/AniDay2/internal/store"
 )
-
-type config struct {
-	token           string
-	dataDir         string
-	dbPath          string
-	postHourUTC     int
-	guildID         string
-	r2PublicBaseURL string
-}
 
 func main() {
 	logger := log.New(os.Stdout, "aniday: ", log.LstdFlags|log.LUTC)
@@ -42,7 +30,35 @@ func main() {
 	}
 	defer db.Close()
 
+	r2Guard := store.NewR2Guard(db, store.R2Limits{
+		MaxStorageBytes: cfg.r2MaxStorageBytes,
+		MaxClassAOps:    cfg.r2MaxClassAOps,
+		MaxClassBOps:    cfg.r2MaxClassBOps,
+	})
+	if cfg.r2InitialStorageBytes > 0 {
+		seedCtx, cancelSeed := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := r2Guard.SeedInitialStorage(seedCtx, cfg.r2InitialStorageBytes); err != nil {
+			cancelSeed()
+			logger.Fatalf("seed r2 storage: %v", err)
+		}
+		cancelSeed()
+	}
+
 	blobs := store.NewLocalStore(cfg.dataDir, cfg.r2PublicBaseURL)
+	blobs.SetR2Guard(r2Guard, logger)
+
+	r2Poller := store.NewR2Poller(r2Guard, store.R2PollerConfig{
+		AccountID:  cfg.cfAccountID,
+		APIToken:   cfg.cfAPIToken,
+		BucketName: cfg.r2BucketName,
+		Logger:     logger,
+	})
+
+	anilistClient := anilist.NewClient(db, anilist.Config{})
+	submitLimiter := commands.NewRateLimiter(
+		commands.DefaultSubmitRateLimit,
+		commands.DefaultSubmitRateWindow,
+	)
 
 	session, err := discordgo.New("Bot " + cfg.token)
 	if err != nil {
@@ -51,11 +67,15 @@ func main() {
 	session.Identify.Intents = discordgo.IntentsGuilds
 
 	cmdHandler := &commands.Handler{
-		DB:          db,
-		Blobs:       blobs,
-		PostHourUTC: cfg.postHourUTC,
-		Now:         time.Now,
-		Logger:      logger,
+		DB:              db,
+		Blobs:           blobs,
+		AniList:         anilistClient,
+		SubmitLimiter:   submitLimiter,
+		ReviewChannelID: cfg.reviewChannelID,
+		OwnerUserID:     cfg.ownerUserID,
+		PostHourUTC:     cfg.postHourUTC,
+		Now:             time.Now,
+		Logger:          logger,
 	}
 
 	session.AddHandler(events.NewInteractionHandler(cmdHandler))
@@ -72,11 +92,13 @@ func main() {
 	}
 
 	logger.Printf(
-		"bot ready user=%s guild_sync=%q post_hour_utc=%02d r2_mode=%t",
+		"bot ready user=%s guild_sync=%q post_hour_utc=%02d r2_mode=%t r2_poller=%t submit_enabled=%t",
 		session.State.User.Username,
 		cfg.guildID,
 		cfg.postHourUTC,
 		blobs.UsesPublicURL(),
+		r2Poller.Enabled(),
+		cfg.reviewChannelID != "",
 	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -91,47 +113,15 @@ func main() {
 		scheduler.Start(ctx)
 	}()
 
+	if r2Poller.Enabled() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r2Poller.Start(ctx)
+		}()
+	}
+
 	<-ctx.Done()
 	logger.Println("shutting down...")
 	wg.Wait()
-}
-
-// loadConfig reads runtime settings from environment variables and validates
-// required fields and ranges (DISCORD_TOKEN required, post hour 0 to 23 UTC).
-// Any leading "Bot " prefix on DISCORD_TOKEN is stripped so main can safely
-// prepend "Bot " once when constructing the discordgo session.
-func loadConfig() (config, error) {
-	token := strings.TrimSpace(os.Getenv("DISCORD_TOKEN"))
-	token = strings.TrimSpace(strings.TrimPrefix(token, "Bot "))
-	if token == "" {
-		return config{}, fmt.Errorf("DISCORD_TOKEN is required")
-	}
-
-	dataDir := strings.TrimSpace(os.Getenv("ANIDAY_DATA_DIR"))
-	if dataDir == "" {
-		dataDir = "./data"
-	}
-
-	dbPath := strings.TrimSpace(os.Getenv("ANIDAY_DB_PATH"))
-	if dbPath == "" {
-		dbPath = filepath.Join(dataDir, "aniday.db")
-	}
-
-	postHourUTC := 6
-	if rawHour := strings.TrimSpace(os.Getenv("ANIDAY_POST_HOUR_UTC")); rawHour != "" {
-		hour, err := strconv.Atoi(rawHour)
-		if err != nil || hour < 0 || hour > 23 {
-			return config{}, fmt.Errorf("ANIDAY_POST_HOUR_UTC must be an integer from 0 to 23")
-		}
-		postHourUTC = hour
-	}
-
-	return config{
-		token:           token,
-		dataDir:         dataDir,
-		dbPath:          dbPath,
-		postHourUTC:     postHourUTC,
-		guildID:         strings.TrimSpace(os.Getenv("ANIDAY_GUILD_ID")),
-		r2PublicBaseURL: strings.TrimSpace(os.Getenv("ANIDAY_R2_PUBLIC_BASE_URL")),
-	}, nil
 }

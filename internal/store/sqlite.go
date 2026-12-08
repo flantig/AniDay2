@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -14,56 +16,12 @@ import (
 
 const sqlitePragmas = "_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
 
-const schemaSQL = `
-CREATE TABLE IF NOT EXISTS entries (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	month INTEGER NOT NULL,
-	day INTEGER NOT NULL,
-	day_key TEXT NOT NULL,
-	gallery_index INTEGER NOT NULL DEFAULT 0,
-	storage_key TEXT NOT NULL,
-	sha256 TEXT NOT NULL,
-	phash TEXT NOT NULL,
-	width INTEGER NOT NULL,
-	height INTEGER NOT NULL,
-	is_nsfw INTEGER NOT NULL DEFAULT 0,
-	source_post_id TEXT NOT NULL,
-	source_permalink TEXT NOT NULL DEFAULT '',
-	source_author TEXT NOT NULL DEFAULT '',
-	source_url TEXT NOT NULL DEFAULT '',
-	title TEXT NOT NULL DEFAULT '',
-	media_type TEXT NOT NULL DEFAULT 'UNKNOWN',
-	anilist_id INTEGER NOT NULL DEFAULT 0,
-	anilist_url TEXT NOT NULL DEFAULT '',
-	description TEXT NOT NULL DEFAULT '',
-	score TEXT NOT NULL DEFAULT '',
-	genres_json TEXT NOT NULL DEFAULT '[]',
-	episodes INTEGER NOT NULL DEFAULT 0,
-	chapters INTEGER NOT NULL DEFAULT 0,
-	method TEXT NOT NULL DEFAULT 'fallback',
-	created_at TEXT NOT NULL,
-	UNIQUE(day_key, sha256)
-);
-
-CREATE INDEX IF NOT EXISTS idx_entries_day_key ON entries(day_key);
-
-CREATE TABLE IF NOT EXISTS guild_subscriptions (
-	guild_id TEXT PRIMARY KEY,
-	channel_id TEXT NOT NULL,
-	post_hour_utc INTEGER NOT NULL DEFAULT 0,
-	enabled INTEGER NOT NULL DEFAULT 1,
-	nsfw_enabled INTEGER NOT NULL DEFAULT 0,
-	last_posted_date TEXT NOT NULL DEFAULT '',
-	updated_at TEXT NOT NULL
-);
-`
-
 type DB struct {
 	sql *sql.DB
 }
 
 // Open opens or creates the SQLite database with WAL mode, 10s busy timeout,
-// foreign keys, and NORMAL synchronous pragmas, applies schemaSQL, and runs
+// foreign keys, and NORMAL synchronous pragmas, applies the schema, and runs
 // idempotent migrations. Pins MaxOpenConns(1) to serialize writes and avoid
 // SQLITE_BUSY; passing ":memory:" skips parent directory creation.
 func Open(dbPath string) (*DB, error) {
@@ -95,12 +53,7 @@ func Open(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("store: ping sqlite: %w", err)
 	}
 
-	if _, err := sqlDB.Exec(schemaSQL); err != nil {
-		_ = sqlDB.Close()
-		return nil, fmt.Errorf("store: apply schema: %w", err)
-	}
-
-	if err := migrateGuildSubscriptions(sqlDB); err != nil {
+	if err := applySchema(sqlDB); err != nil {
 		_ = sqlDB.Close()
 		return nil, err
 	}
@@ -116,59 +69,31 @@ func (db *DB) SQL() *sql.DB {
 	return db.sql
 }
 
-// migrateGuildSubscriptions adds last_posted_date to databases created by
-// aniday-backfill before AniDay2 added daily-post tracking. Safe to run
-// repeatedly on every Open.
-func migrateGuildSubscriptions(sqlDB *sql.DB) error {
-	hasCol, err := tableHasColumn(sqlDB, "guild_subscriptions", "last_posted_date")
+// withImmediateTx acquires a pinned *sql.Conn, opens a BEGIN IMMEDIATE write
+// transaction, executes fn, and commits on nil error. Rolls back using a fresh
+// background context if fn or COMMIT fails so canceled callers never leak locks.
+func (db *DB) withImmediateTx(ctx context.Context, fn func(conn *sql.Conn) error) error {
+	conn, err := db.sql.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("store: inspect guild_subscriptions: %w", err)
+		return fmt.Errorf("store: acquire sqlite conn: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return fmt.Errorf("store: begin immediate tx: %w", err)
 	}
 
-	if hasCol {
-		return nil
+	if err := fn(conn); err != nil {
+		_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
+		return err
 	}
 
-	_, err = sqlDB.Exec(
-		`ALTER TABLE guild_subscriptions ADD COLUMN last_posted_date TEXT NOT NULL DEFAULT ''`,
-	)
-	if err != nil {
-		return fmt.Errorf("store: add last_posted_date column: %w", err)
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
+		return fmt.Errorf("store: commit immediate tx: %w", err)
 	}
 
 	return nil
-}
-
-// tableHasColumn queries PRAGMA table_info(<table>) to check whether column
-// exists. Callers must only pass trusted static table names because table is
-// interpolated directly into the PRAGMA statement.
-func tableHasColumn(sqlDB *sql.DB, table, column string) (bool, error) {
-	rows, err := sqlDB.Query(`PRAGMA table_info(` + table + `)`)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var (
-			cid        int
-			name       string
-			colType    string
-			notNull    int
-			defaultVal sql.NullString
-			pk         int
-		)
-
-		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
-			return false, err
-		}
-
-		if name == column {
-			return true, nil
-		}
-	}
-
-	return false, rows.Err()
 }
 
 // formatTime encodes t as UTC RFC3339Nano text for SQLite storage, substituting
@@ -198,4 +123,19 @@ func boolToInt(v bool) int {
 	}
 
 	return 0
+}
+
+// marshalGenres encodes a genre slice as JSON for SQLite storage, normalizing
+// nil or empty slices to "[]" so columns never store JSON "null".
+func marshalGenres(genres []string) string {
+	if len(genres) == 0 {
+		return "[]"
+	}
+
+	raw, err := json.Marshal(genres)
+	if err != nil {
+		return "[]"
+	}
+
+	return string(raw)
 }

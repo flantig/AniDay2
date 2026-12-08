@@ -80,16 +80,12 @@ func SessionChannelFetcher(s *discordgo.Session) ChannelFetcher {
 	}
 }
 
-// editPayload updates a deferred interaction response with an entry's embed,
-// action row, and image. In local blob mode, replaceAttachments=true sends an
-// empty Attachments slice so Discord drops the old attachment:// file before
-// uploading the new one; skipped in public URL mode where images are external.
-func (h *Handler) editPayload(
-	s *discordgo.Session,
-	i *discordgo.InteractionCreate,
-	payload helpers.EntryPayload,
-	replaceAttachments bool,
-) {
+// buildPayloadEdit constructs the WebhookEdit for a deferred entry response.
+// Edit.Files is gated strictly on payload.File != nil (never UsesPublicURL) so
+// R2-to-local failover still uploads fallback attachments, and replaceAttachments
+// always sends an explicit empty Attachments slice so local-to-R2 recovery drops
+// any stale attachment from the prior page.
+func buildPayloadEdit(payload helpers.EntryPayload, replaceAttachments bool) *discordgo.WebhookEdit {
 	empty := ""
 	embeds := []*discordgo.MessageEmbed{payload.Embed}
 	components := payload.Components
@@ -100,16 +96,26 @@ func (h *Handler) editPayload(
 		Components: &components,
 	}
 
-	if h.Blobs == nil || !h.Blobs.UsesPublicURL() {
-		if replaceAttachments {
-			clearAttachments := []*discordgo.MessageAttachment{}
-			edit.Attachments = &clearAttachments
-		}
-		if payload.File != nil {
-			edit.Files = []*discordgo.File{payload.File}
-		}
+	if replaceAttachments {
+		clearAttachments := []*discordgo.MessageAttachment{}
+		edit.Attachments = &clearAttachments
+	}
+	if payload.File != nil {
+		edit.Files = []*discordgo.File{payload.File}
 	}
 
+	return edit
+}
+
+// editPayload updates a deferred interaction response with an entry's embed,
+// action row, and optional image attachment built by buildPayloadEdit.
+func (h *Handler) editPayload(
+	s *discordgo.Session,
+	i *discordgo.InteractionCreate,
+	payload helpers.EntryPayload,
+	replaceAttachments bool,
+) {
+	edit := buildPayloadEdit(payload, replaceAttachments)
 	if _, err := s.InteractionResponseEdit(i.Interaction, edit); err != nil {
 		h.logf("edit payload failed: %v", err)
 	}
@@ -194,6 +200,15 @@ func deferResponse(
 	})
 }
 
+func deferEphemeral(s *discordgo.Session, i *discordgo.InteractionCreate) error {
+	return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Flags: discordgo.MessageFlagsEphemeral,
+		},
+	})
+}
+
 func optionString(i *discordgo.InteractionCreate, name string) string {
 	for _, opt := range i.ApplicationCommandData().Options {
 		if opt.Name == name {
@@ -202,4 +217,28 @@ func optionString(i *discordgo.InteractionCreate, name string) string {
 	}
 
 	return ""
+}
+
+// interactionUser extracts a nil-safe user ID and display name from either
+// Member.User (guild interaction) or User (DM interaction).
+func interactionUser(i *discordgo.InteractionCreate) (string, string) {
+	if i == nil || i.Interaction == nil {
+		return "", ""
+	}
+
+	var u *discordgo.User
+	if i.Member != nil && i.Member.User != nil {
+		u = i.Member.User
+	} else if i.User != nil {
+		u = i.User
+	}
+	if u == nil {
+		return "", ""
+	}
+
+	name := u.GlobalName
+	if name == "" {
+		name = u.Username
+	}
+	return u.ID, name
 }

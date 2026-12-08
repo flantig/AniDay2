@@ -1,13 +1,14 @@
 # AniDay2
 
-Pure-Go Discord bot for browsing and automatically posting daily anime and manga calendar entries from an AniDay SQLite archive.
+Pure-Go Discord bot for browsing, moderating community submissions, and automatically posting daily anime and manga calendar entries from an AniDay SQLite archive.
 
 ## Features
 
 - **Pure Go (`CGO_ENABLED=0`)**: built on `github.com/bwmarrin/discordgo` and `modernc.org/sqlite` (WAL mode, no external database server).
 - **Stateless Pagination Buttons**: `More`/`Less`, `Back`, and `Next` encode state directly into button `custom_id`s, surviving bot restarts with zero in-memory collectors.
+- **Community `/submit` Moderation Workflow**: users submit calendar images with optional title/type/NSFW metadata. The bot validates Discord CDN URLs and 25 MB size limits, enforces per-user sliding-window rate limits and queue caps (100 global / 5 per user), deduplicates by SHA-256 and perceptual dHash (Hamming <= 8), enriches metadata via a paced/cached AniList GraphQL client, stages files to `<ANIDAY_DATA_DIR>/pending/`, and posts interactive review cards with `Approve`, `Edit Details`, `Edit Synopsis`, and `Reject` controls.
 - **Dual-Gate NSFW Controls**: NSFW entries are disabled by default. Even after a server administrator runs `/nsfw on`, NSFW entries appear only in age-restricted (NSFW-marked) channels or threads inside age-restricted parent channels.
-- **Local or Cloud Image Serving**: serves local images from `<ANIDAY_DATA_DIR>/images/` as Discord attachments, or links directly to Cloudflare R2 when `ANIDAY_R2_PUBLIC_BASE_URL` is configured.
+- **70% Cloudflare R2 Free-Tier Budget Guard & Local Failover**: serves local images from `<ANIDAY_DATA_DIR>/images/` or links to Cloudflare R2 when `ANIDAY_R2_PUBLIC_BASE_URL` is configured. `R2Guard` caps storage (7 GB), monthly Class A ops (700k), and monthly Class B reads (7M) at 70% of Cloudflare's free tier, optionally reconciles with Cloudflare GraphQL analytics every 15 minutes, and automatically fails over to local Discord attachment uploads if the read budget is exhausted.
 - **Idempotent Daily Scheduler**: posts once per UTC day at each guild's configured UTC hour, tracking `last_posted_date` to prevent duplicate broadcasts across restarts.
 
 ## Project Structure
@@ -18,26 +19,49 @@ Pure-Go Discord bot for browsing and automatically posting daily anime and manga
 ├── go.mod
 ├── cmd/
 │   └── aniday/
-│       └── main.go              # Env config, dependency wiring, graceful shutdown
+│       ├── main.go              # Dependency wiring, background loops, graceful shutdown
+│       └── config.go            # Optional env-file loader (Doppler-safe) and validation
 └── internal/
     ├── models/
-    │   └── models.go            # Entry and Subscription structs (aniday-backfill schema)
+    │   └── models.go            # Entry, Subscription, Submission, AniList, R2Usage structs
     ├── store/
-    │   ├── sqlite.go            # WAL SQLite open, schema init, idempotent migration
+    │   ├── sqlite.go            # WAL SQLite open and immediate-transaction helper
+    │   ├── schema.go            # Idempotent DDL and migrations
     │   ├── entries.go           # Day lookup, random lookup, and index calculation
     │   ├── subscriptions.go     # Per-guild auto and NSFW subscription queries
-    │   └── storage.go           # BlobStore interface and local/R2 LocalStore
+    │   ├── submissions.go       # Atomic pending submission creation and queries
+    │   ├── submissions_decide.go# Pending update, approve, reject, and cleanup queries
+    │   ├── anilist_cache.go     # Shared SQLite AniList cache (id and title keys)
+    │   ├── storage.go           # BlobStore interface and LocalStore with R2 failover
+    │   ├── r2_guard.go          # SQLite-backed 70% R2 budget guard
+    │   └── r2_poller.go         # Optional Cloudflare R2 GraphQL analytics poller
+    ├── media/
+    │   ├── download.go          # SSRF-safe Discord CDN attachment downloader
+    │   └── phash.go             # Image pixel-bomb guard, SHA-256, and 9x8 dHash
+    ├── anilist/
+    │   ├── client.go            # Paced, cached AniList GraphQL v2 client
+    │   ├── codec.go             # Response normalization and HTML cleanup
+    │   ├── pacer.go             # Polite request pacer
+    │   └── transport.go         # Retry and Retry-After backoff transport
     ├── helpers/
     │   ├── dates.go             # User date parsing (MM-DD, Dec 08, Feb 29, yesterday)
-    │   ├── buttons.go           # Stateless button custom_id codec and action row builder
-    │   └── embeds.go            # Shared embed, spoiler synopsis, and attachment builder
+    │   ├── buttons.go           # Stateless pagination button codec and action row
+    │   ├── embeds.go            # Entry payload and R2-to-local failover attachment builder
+    │   ├── format.go            # Synopsis spoiler sanitization, info formatting, credits
+    │   ├── review_buttons.go    # Moderation review button codec and action row
+    │   └── review_embeds.go     # Moderator review card embed builder
     ├── commands/
     │   ├── registry.go          # Slash command definitions for bulk overwrite
     │   ├── daily.go             # /daily, /yesterday, /random, and button handlers
     │   ├── admin.go             # /auto and /nsfw handlers with server-side permission checks
-    │   └── discord.go           # Dual-gate NSFW check and Discord response helpers
+    │   ├── discord.go           # Dual-gate NSFW check and Discord response helpers
+    │   ├── ratelimit.go         # Bounded sliding-window per-user rate limiter
+    │   ├── submit.go            # /submit command handler
+    │   ├── submit_review.go     # Review button handlers (approve, edit, synopsis, reject)
+    │   ├── submit_modals.go     # Review edit modal builders and submit handlers
+    │   └── submit_helpers.go    # Shared dedupe, AniList, reviewer auth, and card updates
     └── events/
-        ├── interactions.go      # Interaction router (commands and buttons)
+        ├── interactions.go      # Interaction router (commands, buttons, modals)
         ├── scheduler.go         # Daily UTC broadcast ticker
         └── guild.go             # GuildDelete cleanup handler
 ```
@@ -49,33 +73,58 @@ Pure-Go Discord bot for browsing and automatically posting daily anime and manga
 | `/daily [date]` | Everyone | Show AniDay entries for today UTC or an optional date (`MM-DD`, `Dec 08`, `yesterday`, `Feb 29`). |
 | `/yesterday` | Everyone | Show AniDay entries from yesterday (UTC). |
 | `/random` | Everyone | Show a random entry from the archive with pagination for its calendar day. |
+| `/submit <image> <date> [title] [media_type] [nsfw]` | Everyone | Submit an image for moderator review (requires `ANIDAY_REVIEW_CHANNEL_ID`). |
 | `/auto on` / `/auto off` | Manage Server | Enable or disable automatic daily posts in the current channel. |
 | `/nsfw on` / `/nsfw off` | Administrator | Allow or disallow NSFW entries in age-restricted channels for this server. |
 
-## Environment Variables
+## Environment Variables & Doppler
 
-Copy `.env.example` to `.env` (never commit `.env`) and set:
+Process environment variables always take precedence over env files (`os.LookupEnv`), so Doppler works out of the box without editing files:
+
+```bash
+doppler run -- ./aniday
+```
+
+Without Doppler, AniDay2 optionally loads `ANIDAY_ENV_FILE` (errors if explicitly set and missing), or defaults to `~/.config/aniday/env` followed by `./.env` (missing defaults are ignored). Copy `.env.example` to `.env` (never commit `.env`) and configure:
 
 | Variable | Default | Description |
 |---|---|---|
 | `DISCORD_TOKEN` | (required) | Discord bot token. |
-| `ANIDAY_DATA_DIR` | `./data` | Directory containing `aniday.db` and `images/`. |
+| `ANIDAY_ENV_FILE` | (optional) | Explicit env file path (overrides `~/.config/aniday/env` and `./.env`). |
+| `ANIDAY_DATA_DIR` | `./data` | Directory containing `aniday.db`, `images/`, and `pending/`. |
 | `ANIDAY_DB_PATH` | `<ANIDAY_DATA_DIR>/aniday.db` | Optional explicit path to the SQLite database. |
 | `ANIDAY_POST_HOUR_UTC` | `6` | Default UTC hour (`0` to `23`) used when `/auto on` subscribes a guild. |
 | `ANIDAY_GUILD_ID` | (empty) | Optional guild ID for instant slash-command registration during development. |
-| `ANIDAY_R2_PUBLIC_BASE_URL` | (empty) | Optional public Cloudflare R2 base URL. When set, embeds use public URLs instead of uploading local attachments. |
+| `ANIDAY_REVIEW_CHANNEL_ID` | (empty) | Discord channel ID for `/submit` moderation cards (disables `/submit` when unset). |
+| `ANIDAY_OWNER_USER_ID` | (empty) | Optional Discord user ID granted moderator access in the review channel. |
+| `ANIDAY_R2_PUBLIC_BASE_URL` | (empty) | Optional public Cloudflare R2 base URL. Enables CDN URLs with local attachment failover. |
+| `ANIDAY_R2_MAX_STORAGE_BYTES` | `7000000000` | 70% R2 storage cap in bytes (7 GB). |
+| `ANIDAY_R2_MAX_CLASS_A_OPS` | `700000` | 70% monthly R2 Class A op cap. |
+| `ANIDAY_R2_MAX_CLASS_B_OPS` | `7000000` | 70% monthly R2 Class B read op cap. |
+| `ANIDAY_R2_INITIAL_STORAGE_BYTES` | `0` | Optional one-time initial stored byte seed for an existing bucket. |
+| `ANIDAY_CF_ACCOUNT_ID` | (empty) | Cloudflare account ID for 15-minute R2 GraphQL analytics reconciliation. |
+| `ANIDAY_R2_BUCKET_NAME` | (empty) | R2 bucket name for analytics reconciliation. |
+| `ANIDAY_CF_API_TOKEN` | (empty) | Cloudflare API token with R2 Analytics read access (falls back to `CLOUDFLARE_ANIDAY_R2`). |
 
-## Local vs Cloudflare R2 Serving
+## Local vs Cloudflare R2 Serving & 70% Budget Guard
 
 - **Local mode** (`ANIDAY_R2_PUBLIC_BASE_URL` unset): `LocalStore` reads `<ANIDAY_DATA_DIR>/images/<storage_key>` with path-traversal protection and uploads the image as a Discord `attachment://` file.
-- **R2 mode** (`ANIDAY_R2_PUBLIC_BASE_URL` set, e.g. `https://cdn.example.com`): `LocalStore.UsesPublicURL()` returns `true` and embeds reference `<base>/<storage_key>` directly without local file reads or attachment re-uploads.
+- **R2 mode** (`ANIDAY_R2_PUBLIC_BASE_URL` set, e.g. `https://cdn.example.com`): `LocalStore.TryPublicURL` reserves 1 monthly Class B read from SQLite-backed `R2Guard` before returning `<base>/<storage_key>`.
+- **Automatic failover**: when the 70% monthly Class B read cap is reached (or R2 guard checks fail), AniDay2 logs a throttled once-per-hour warning and automatically falls back to reading the local file and uploading it as a Discord attachment. When the UTC month rolls over, R2 serving resumes cleanly and pagination strips prior attachments.
 
-## Build and Test
+## Build, Cross-Compile (Raspberry Pi 3B), and Test
 
 ```bash
 go test -race -count=1 ./...
 go vet ./...
 CGO_ENABLED=0 go build ./cmd/aniday
+```
+
+Cross-compile a static binary for Raspberry Pi 3B (64-bit ARMv8) and run with a memory cap:
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o aniday-linux-arm64 ./cmd/aniday
+GOMEMLIMIT=512MiB doppler run -- ./aniday-linux-arm64
 ```
 
 The legacy TypeScript version is preserved on the `deprecated-typescript` branch.

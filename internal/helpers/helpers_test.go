@@ -2,6 +2,7 @@ package helpers_test
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,15 +15,67 @@ import (
 
 type stubBlobStore struct {
 	data          map[string][]byte
+	pending       map[string][]byte
 	publicBaseURL string
+	tryURLErr     error
 }
 
 func (s *stubBlobStore) Read(_ context.Context, key string) ([]byte, error) {
-	return s.data[key], nil
+	b, ok := s.data[key]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return b, nil
+}
+
+func (s *stubBlobStore) Put(_ context.Context, key string, data []byte) (bool, error) {
+	if s.data == nil {
+		s.data = make(map[string][]byte)
+	}
+	_, existed := s.data[key]
+	s.data[key] = append([]byte(nil), data...)
+	return !existed, nil
+}
+
+func (s *stubBlobStore) Delete(_ context.Context, key string) error {
+	delete(s.data, key)
+	return nil
+}
+
+func (s *stubBlobStore) Exists(_ context.Context, key string) (bool, error) {
+	_, ok := s.data[key]
+	return ok, nil
+}
+
+func (s *stubBlobStore) PutPending(_ context.Context, key string, data []byte) error {
+	if s.pending == nil {
+		s.pending = make(map[string][]byte)
+	}
+	s.pending[key] = append([]byte(nil), data...)
+	return nil
+}
+
+func (s *stubBlobStore) ReadPending(_ context.Context, key string) ([]byte, error) {
+	return s.pending[key], nil
+}
+
+func (s *stubBlobStore) DeletePending(_ context.Context, key string) error {
+	delete(s.pending, key)
+	return nil
 }
 
 func (s *stubBlobStore) PublicURL(key string) string {
 	return strings.TrimRight(s.publicBaseURL, "/") + "/" + strings.TrimLeft(key, "/")
+}
+
+func (s *stubBlobStore) TryPublicURL(_ context.Context, key string) (string, error) {
+	if s.tryURLErr != nil {
+		return "", s.tryURLErr
+	}
+	if s.publicBaseURL == "" {
+		return "", nil
+	}
+	return s.PublicURL(key), nil
 }
 
 func (s *stubBlobStore) UsesPublicURL() bool {

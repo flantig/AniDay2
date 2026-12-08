@@ -1,6 +1,9 @@
 package commands
 
-import "github.com/bwmarrin/discordgo"
+import (
+	"github.com/bwmarrin/discordgo"
+	"github.com/flantig/AniDay2/internal/models"
+)
 
 // Commands returns the slash-command definitions registered via bulk overwrite
 // on startup. Admin commands set DefaultMemberPermissions and disable DMs in
@@ -65,6 +68,52 @@ func Commands() []*discordgo.ApplicationCommand {
 					Type:        discordgo.ApplicationCommandOptionSubCommand,
 					Name:        "off",
 					Description: "Disable NSFW entries server-wide (SFW only)",
+				},
+			},
+		},
+		{
+			Name:        "submit",
+			Description: "Submit an anime or manga calendar image for moderator review",
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:        discordgo.ApplicationCommandOptionAttachment,
+					Name:        "image",
+					Description: "Image file to submit (PNG, JPEG, GIF, or WebP, max 25 MB)",
+					Required:    true,
+				},
+				{
+					Type:        discordgo.ApplicationCommandOptionString,
+					Name:        "date",
+					Description: "Calendar date (MM-DD, Dec 08, Feb 29, or yesterday)",
+					Required:    true,
+				},
+				{
+					Type:        discordgo.ApplicationCommandOptionString,
+					Name:        "title",
+					Description: "Optional anime or manga title for AniList lookup",
+					Required:    false,
+				},
+				{
+					Type:        discordgo.ApplicationCommandOptionString,
+					Name:        "media_type",
+					Description: "Optional media type (Anime or Manga)",
+					Required:    false,
+					Choices: []*discordgo.ApplicationCommandOptionChoice{
+						{
+							Name:  "Anime",
+							Value: models.MediaTypeAnime,
+						},
+						{
+							Name:  "Manga",
+							Value: models.MediaTypeManga,
+						},
+					},
+				},
+				{
+					Type:        discordgo.ApplicationCommandOptionBoolean,
+					Name:        "nsfw",
+					Description: "Mark true if the image contains NSFW or age-restricted content",
+					Required:    false,
 				},
 			},
 		},
