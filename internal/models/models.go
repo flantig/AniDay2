@@ -12,6 +12,9 @@ const (
 	SubmissionStatusPending  = "pending"
 	SubmissionStatusApproved = "approved"
 	SubmissionStatusRejected = "rejected"
+
+	SubmissionSourceDiscord = "discord"
+	SubmissionSourceWeb     = "web"
 )
 
 type Entry struct {
@@ -79,6 +82,8 @@ type Submission struct {
 	Chapters        int
 	ReviewChannelID string
 	ReviewMessageID string
+	Source          string // SubmissionSourceDiscord or SubmissionSourceWeb
+	SubmitDay       string // submitter-local YYYY-MM-DD for the daily limit; empty means unlimited
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }

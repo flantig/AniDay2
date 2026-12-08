@@ -15,11 +15,14 @@ var (
 	ErrUserPendingLimit     = errors.New("store: user pending submission limit reached")
 	ErrDuplicatePending     = errors.New("store: duplicate pending submission for day")
 	ErrSubmissionNotPending = errors.New("store: submission is not pending")
+	ErrDailyLimit           = errors.New("store: submitter already submitted on this day")
 )
 
-// CreateSubmission atomically verifies global and per-user pending caps inside
-// a BEGIN IMMEDIATE transaction before inserting a new pending submission.
-// Maps partial unique index collisions on (day_key, sha256) to ErrDuplicatePending.
+// CreateSubmission inserts a pending submission inside one BEGIN IMMEDIATE
+// transaction after checking, in order, the one-per-day limit (any status, so
+// a rejected row keeps its slot; skipped when SubmitDay is empty), the global
+// cap and the per-user pending cap. Unique index collisions map to
+// ErrDailyLimit or ErrDuplicatePending; an empty Source is stored as discord.
 func (db *DB) CreateSubmission(
 	ctx context.Context,
 	sub *models.Submission,
@@ -35,6 +38,11 @@ func (db *DB) CreateSubmission(
 	var insertedID int64
 
 	err := db.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		if taken, err := hasSubmissionOnDay(ctx, conn, sub.SubmitterID, sub.SubmitDay); err != nil {
+			return err
+		} else if taken {
+			return ErrDailyLimit
+		}
 		if err := checkPendingLimits(ctx, conn, sub.SubmitterID, maxGlobalPending, maxUserPending); err != nil {
 			return err
 		}
@@ -46,8 +54,8 @@ func (db *DB) CreateSubmission(
 				width, height, is_nsfw, submitter_id, submitter_name, source_guild_id,
 				title, media_type, anilist_id, anilist_url, description, score,
 				genres_json, episodes, chapters, review_channel_id, review_message_id,
-				created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				source, submit_day, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			models.SubmissionStatusPending,
 			sub.Month, sub.Day, sub.DayKey, sub.PendingKey, sub.SHA256, sub.PHash,
 			sub.Width, sub.Height, boolToInt(sub.IsNSFW),
@@ -56,11 +64,12 @@ func (db *DB) CreateSubmission(
 			sub.AniListID, sub.AniListURL, sub.Description, sub.Score,
 			marshalGenres(sub.Genres), sub.Episodes, sub.Chapters,
 			sub.ReviewChannelID, sub.ReviewMessageID,
+			defaultSource(sub.Source), sub.SubmitDay,
 			nowText, nowText,
 		)
 		if err != nil {
-			if isDuplicatePendingErr(err) {
-				return ErrDuplicatePending
+			if mapped := submissionUniqueErr(err); mapped != nil {
+				return mapped
 			}
 			return fmt.Errorf("store: insert submission: %w", err)
 		}
@@ -78,6 +87,7 @@ func (db *DB) CreateSubmission(
 
 	sub.ID = insertedID
 	sub.Status = models.SubmissionStatusPending
+	sub.Source = defaultSource(sub.Source)
 	sub.CreatedAt = now
 	sub.UpdatedAt = now
 
@@ -195,4 +205,38 @@ func checkPendingLimits(
 	}
 
 	return nil
+}
+
+// HasSubmissionOnDay reports whether submitterID already has a submission of
+// any status for day (YYYY-MM-DD). It is the cheap pre-check before image
+// work; CreateSubmission repeats it inside its transaction, which is the
+// authoritative check. An empty day always reports false.
+func (db *DB) HasSubmissionOnDay(ctx context.Context, submitterID, day string) (bool, error) {
+	return hasSubmissionOnDay(ctx, db.sql, submitterID, day)
+}
+
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// hasSubmissionOnDay runs the daily-limit lookup on q, which is the pool for
+// HasSubmissionOnDay and the pinned transaction conn for CreateSubmission, so
+// both paths share one query and one definition of "used the day's slot".
+func hasSubmissionOnDay(ctx context.Context, q rowQuerier, submitterID, day string) (bool, error) {
+	if day == "" {
+		return false, nil
+	}
+
+	var exists bool
+	err := q.QueryRowContext(
+		ctx,
+		`SELECT EXISTS(SELECT 1 FROM submissions WHERE submitter_id = ? AND submit_day = ?)`,
+		submitterID,
+		day,
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("store: check daily submission: %w", err)
+	}
+
+	return exists, nil
 }

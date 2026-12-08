@@ -11,7 +11,7 @@ const submissionSelectCols = `
 	width, height, is_nsfw, submitter_id, submitter_name, source_guild_id,
 	title, media_type, anilist_id, anilist_url, description, score,
 	genres_json, episodes, chapters, review_channel_id, review_message_id,
-	created_at, updated_at
+	source, submit_day, created_at, updated_at
 `
 
 // scanSubmission scans a row matching submissionSelectCols into a
@@ -52,6 +52,8 @@ func scanSubmission(s rowScanner) (models.Submission, error) {
 		&sub.Chapters,
 		&sub.ReviewChannelID,
 		&sub.ReviewMessageID,
+		&sub.Source,
+		&sub.SubmitDay,
 		&createdAt,
 		&updatedAt,
 	)
@@ -67,14 +69,33 @@ func scanSubmission(s rowScanner) (models.Submission, error) {
 	return sub, nil
 }
 
-func isDuplicatePendingErr(err error) bool {
-	if err == nil {
-		return false
+// submissionUniqueErr maps a SQLite UNIQUE failure on submissions to its
+// sentinel: the per-user daily index to ErrDailyLimit and the pending
+// (day_key, sha256) index to ErrDuplicatePending. It returns nil for any other
+// error. The driver names the violated columns only in the message text, so
+// matching on it is the only way to tell the two indexes apart.
+func submissionUniqueErr(err error) error {
+	if err == nil || !strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		return nil
 	}
 
 	msg := err.Error()
-	return strings.Contains(msg, "UNIQUE constraint failed") &&
-		(strings.Contains(msg, "submissions.day_key") || strings.Contains(msg, "idx_submissions_pending_day_sha"))
+	switch {
+	case strings.Contains(msg, "submissions.submit_day"), strings.Contains(msg, "idx_submissions_user_day"):
+		return ErrDailyLimit
+	case strings.Contains(msg, "submissions.day_key"), strings.Contains(msg, "idx_submissions_pending_day_sha"):
+		return ErrDuplicatePending
+	default:
+		return nil
+	}
+}
+
+func defaultSource(source string) string {
+	if trimmed := strings.TrimSpace(source); trimmed != "" {
+		return trimmed
+	}
+
+	return models.SubmissionSourceDiscord
 }
 
 func defaultMediaType(mt string) string {

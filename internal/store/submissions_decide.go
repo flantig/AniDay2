@@ -32,8 +32,8 @@ func (db *DB) UpdatePendingSubmission(ctx context.Context, sub models.Submission
 		nowText, sub.ID, models.SubmissionStatusPending,
 	)
 	if err != nil {
-		if isDuplicatePendingErr(err) {
-			return ErrDuplicatePending
+		if mapped := submissionUniqueErr(err); mapped != nil {
+			return mapped
 		}
 		return fmt.Errorf("store: update pending submission: %w", err)
 	}

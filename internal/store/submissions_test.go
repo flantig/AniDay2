@@ -2,8 +2,11 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -243,4 +246,191 @@ func cloneSub(s models.Submission) *models.Submission {
 	cp := s
 	cp.Genres = append([]string(nil), s.Genres...)
 	return &cp
+}
+
+func TestSubmissionsDailyLimitAndSource(t *testing.T) {
+	db, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+
+	create := func(user, sha, day string) (int64, error) {
+		sub := sampleSubmission(user, sha, "12-08", "p_"+sha+".png")
+		sub.SubmitDay = day
+		return db.CreateSubmission(ctx, &sub, 100, 5)
+	}
+
+	if has, err := db.HasSubmissionOnDay(ctx, "u1", "2026-12-08"); err != nil || has {
+		t.Fatalf("HasSubmissionOnDay before insert = (%v, %v)", has, err)
+	}
+
+	// Rejected rows keep the day's slot.
+	id, err := create("u1", "sha-1", "2026-12-08")
+	if err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	if _, err := db.RejectSubmission(ctx, id); err != nil {
+		t.Fatalf("RejectSubmission: %v", err)
+	}
+	if _, err := create("u1", "sha-2", "2026-12-08"); !errors.Is(err, store.ErrDailyLimit) {
+		t.Fatalf("after reject err = %v, want ErrDailyLimit", err)
+	}
+	if has, err := db.HasSubmissionOnDay(ctx, "u1", "2026-12-08"); err != nil || !has {
+		t.Fatalf("HasSubmissionOnDay after reject = (%v, %v)", has, err)
+	}
+
+	// Other days, other users and day-less rows are unaffected.
+	for _, c := range []struct{ user, sha, day string }{
+		{"u1", "sha-3", "2026-12-09"},
+		{"u2", "sha-4", "2026-12-08"},
+		{"u1", "sha-5", ""},
+		{"u1", "sha-6", ""},
+	} {
+		if _, err := create(c.user, c.sha, c.day); err != nil {
+			t.Fatalf("create %+v: %v", c, err)
+		}
+	}
+
+	// Deleting the row (failed card post) frees the slot.
+	id, err = create("u3", "sha-7", "2026-12-08")
+	if err != nil {
+		t.Fatalf("u3 create: %v", err)
+	}
+	if err := db.DeleteSubmission(ctx, id); err != nil {
+		t.Fatalf("DeleteSubmission: %v", err)
+	}
+	if _, err := create("u3", "sha-8", "2026-12-08"); err != nil {
+		t.Fatalf("create after delete: %v", err)
+	}
+
+	assertSourceRoundTrip(t, db)
+}
+
+// assertSourceRoundTrip checks an explicit source and the discord default
+// survive GetSubmission and ListPendingByDayKey along with submit_day.
+func assertSourceRoundTrip(t *testing.T, db *store.DB) {
+	t.Helper()
+	ctx := context.Background()
+
+	web := sampleSubmission("w1", "sha-web", "03-01", "p_web.png")
+	web.Source, web.SubmitDay = models.SubmissionSourceWeb, "2026-12-10"
+	webID, err := db.CreateSubmission(ctx, &web, 100, 5)
+	if err != nil {
+		t.Fatalf("create web: %v", err)
+	}
+	discord := sampleSubmission("d1", "sha-discord", "03-01", "p_discord.png")
+	discordID, err := db.CreateSubmission(ctx, &discord, 100, 5)
+	if err != nil || discord.Source != models.SubmissionSourceDiscord {
+		t.Fatalf("create discord: source=%q err=%v", discord.Source, err)
+	}
+
+	got, err := db.GetSubmission(ctx, webID)
+	if err != nil || got.Source != models.SubmissionSourceWeb || got.SubmitDay != "2026-12-10" {
+		t.Fatalf("web row = %+v, err=%v", got, err)
+	}
+	pending, err := db.ListPendingByDayKey(ctx, "03-01")
+	if err != nil || len(pending) != 2 || pending[1].ID != discordID ||
+		pending[1].Source != models.SubmissionSourceDiscord || pending[1].SubmitDay != "" {
+		t.Fatalf("pending list = %+v, err=%v", pending, err)
+	}
+}
+
+func TestCreateSubmissionConcurrentSameUserSameDay(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "race.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer db.Close()
+
+	const workers = 8
+	var (
+		wg          sync.WaitGroup
+		mu          sync.Mutex
+		ok, limited int
+		unexpected  []error
+		start       = make(chan struct{})
+	)
+	for n := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sub := sampleSubmission("racer", fmt.Sprintf("sha-%d", n), "12-08", fmt.Sprintf("p_%d.png", n))
+			sub.SubmitDay = "2026-12-08"
+			<-start
+			_, err := db.CreateSubmission(context.Background(), &sub, 100, 50)
+
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				ok++
+			case errors.Is(err, store.ErrDailyLimit):
+				limited++
+			default:
+				unexpected = append(unexpected, err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if ok != 1 || limited != workers-1 || len(unexpected) > 0 {
+		t.Fatalf("ok=%d limited=%d unexpected=%v", ok, limited, unexpected)
+	}
+}
+
+// TestMigrateSubmissionsTwice opens a database whose submissions table
+// predates source and submit_day, twice, and checks the columns, defaults
+// and partial unique index without disturbing the legacy row.
+func TestMigrateSubmissionsTwice(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy-subs.db")
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	_, err = raw.Exec(`
+	CREATE TABLE submissions (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		status TEXT NOT NULL DEFAULT 'pending',
+		month INTEGER NOT NULL, day INTEGER NOT NULL, day_key TEXT NOT NULL,
+		pending_key TEXT NOT NULL DEFAULT '', sha256 TEXT NOT NULL, phash TEXT NOT NULL,
+		width INTEGER NOT NULL, height INTEGER NOT NULL, is_nsfw INTEGER NOT NULL DEFAULT 0,
+		submitter_id TEXT NOT NULL, submitter_name TEXT NOT NULL DEFAULT '',
+		source_guild_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
+		media_type TEXT NOT NULL DEFAULT 'UNKNOWN', anilist_id INTEGER NOT NULL DEFAULT 0,
+		anilist_url TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+		score TEXT NOT NULL DEFAULT '', genres_json TEXT NOT NULL DEFAULT '[]',
+		episodes INTEGER NOT NULL DEFAULT 0, chapters INTEGER NOT NULL DEFAULT 0,
+		review_channel_id TEXT NOT NULL DEFAULT '', review_message_id TEXT NOT NULL DEFAULT '',
+		created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+	);
+	INSERT INTO submissions (month, day, day_key, sha256, phash, width, height, submitter_id, created_at, updated_at)
+	VALUES (12, 8, '12-08', 'legacy-sha', '0123456789abcdef', 1, 1, 'old-user', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+	`)
+	if closeErr := raw.Close(); err != nil || closeErr != nil {
+		t.Fatalf("seed legacy submissions: %v / %v", err, closeErr)
+	}
+
+	for pass := 1; pass <= 2; pass++ {
+		db, err := store.Open(dbPath)
+		if err != nil {
+			t.Fatalf("pass %d: store.Open: %v", pass, err)
+		}
+
+		legacy, err := db.GetSubmission(context.Background(), 1)
+		if err != nil || legacy == nil || legacy.Source != models.SubmissionSourceDiscord || legacy.SubmitDay != "" {
+			t.Fatalf("pass %d: legacy row = %+v, err=%v", pass, legacy, err)
+		}
+
+		var indexes int
+		err = db.SQL().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_submissions_user_day'`).Scan(&indexes)
+		if err != nil || indexes != 1 {
+			t.Fatalf("pass %d: idx_submissions_user_day count=%d err=%v", pass, indexes, err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("pass %d: close: %v", pass, err)
+		}
+	}
 }

@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS submissions (
 	chapters INTEGER NOT NULL DEFAULT 0,
 	review_channel_id TEXT NOT NULL DEFAULT '',
 	review_message_id TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT 'discord',
+	submit_day TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -116,27 +118,61 @@ func applySchema(sqlDB *sql.DB) error {
 		return err
 	}
 
-	return nil
+	return migrateSubmissions(sqlDB)
 }
 
 // migrateGuildSubscriptions adds last_posted_date to databases created by
 // aniday-backfill before AniDay2 added daily-post tracking. Safe to run
 // repeatedly on every Open.
 func migrateGuildSubscriptions(sqlDB *sql.DB) error {
-	hasCol, err := tableHasColumn(sqlDB, "guild_subscriptions", "last_posted_date")
-	if err != nil {
-		return fmt.Errorf("store: inspect guild_subscriptions: %w", err)
+	return addColumnIfMissing(
+		sqlDB,
+		"guild_subscriptions",
+		"last_posted_date",
+		`ALTER TABLE guild_subscriptions ADD COLUMN last_posted_date TEXT NOT NULL DEFAULT ''`,
+	)
+}
+
+// migrateSubmissions adds source and submit_day to submissions tables created
+// before web submissions, then creates the one-per-user-per-day partial
+// unique index. The index is created here rather than in schemaSQL because
+// on an old database it must run after the ALTER TABLE. Rows with an empty
+// submit_day (all legacy rows) are outside the index. Safe on every Open.
+func migrateSubmissions(sqlDB *sql.DB) error {
+	columns := []struct{ name, ddl string }{
+		{"source", `ALTER TABLE submissions ADD COLUMN source TEXT NOT NULL DEFAULT 'discord'`},
+		{"submit_day", `ALTER TABLE submissions ADD COLUMN submit_day TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, c := range columns {
+		if err := addColumnIfMissing(sqlDB, "submissions", c.name, c.ddl); err != nil {
+			return err
+		}
 	}
 
+	_, err := sqlDB.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_submissions_user_day
+		ON submissions(submitter_id, submit_day)
+		WHERE submit_day != ''`)
+	if err != nil {
+		return fmt.Errorf("store: create idx_submissions_user_day: %w", err)
+	}
+
+	return nil
+}
+
+// addColumnIfMissing runs ddl (an ALTER TABLE ... ADD COLUMN) only when
+// table lacks column, so migrations stay idempotent. table must be a trusted
+// static name because tableHasColumn interpolates it.
+func addColumnIfMissing(sqlDB *sql.DB, table, column, ddl string) error {
+	hasCol, err := tableHasColumn(sqlDB, table, column)
+	if err != nil {
+		return fmt.Errorf("store: inspect %s: %w", table, err)
+	}
 	if hasCol {
 		return nil
 	}
 
-	_, err = sqlDB.Exec(
-		`ALTER TABLE guild_subscriptions ADD COLUMN last_posted_date TEXT NOT NULL DEFAULT ''`,
-	)
-	if err != nil {
-		return fmt.Errorf("store: add last_posted_date column: %w", err)
+	if _, err := sqlDB.Exec(ddl); err != nil {
+		return fmt.Errorf("store: add %s.%s column: %w", table, column, err)
 	}
 
 	return nil
