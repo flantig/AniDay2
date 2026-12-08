@@ -9,7 +9,7 @@ Pure-Go Discord bot for browsing, moderating community submissions, and automati
 - **Community `/submit` Moderation Workflow**: users submit calendar images with optional title/type/NSFW metadata. The bot validates Discord CDN URLs and 25 MB size limits, enforces per-user sliding-window rate limits and queue caps (100 global / 5 per user), deduplicates by SHA-256 and perceptual dHash (Hamming <= 8), enriches metadata via a paced/cached AniList GraphQL client, stages files to `<ANIDAY_DATA_DIR>/pending/`, and posts interactive review cards with `Approve`, `Edit Details`, `Edit Synopsis`, and `Reject` controls.
 - **Dual-Gate NSFW Controls**: NSFW entries are disabled by default. Even after a server administrator runs `/nsfw on`, NSFW entries appear only in age-restricted (NSFW-marked) channels or threads inside age-restricted parent channels.
 - **70% Cloudflare R2 Free-Tier Budget Guard & Local Failover**: serves local images from `<ANIDAY_DATA_DIR>/images/` or links to Cloudflare R2 when `ANIDAY_R2_PUBLIC_BASE_URL` is configured. `R2Guard` caps storage (7 GB), monthly Class A ops (700k), and monthly Class B reads (7M) at 70% of Cloudflare's free tier, optionally reconciles with Cloudflare GraphQL analytics every 15 minutes, and automatically fails over to local Discord attachment uploads if the read budget is exhausted.
-- **Idempotent Daily Scheduler**: posts once per UTC day at each guild's configured UTC hour, tracking `last_posted_date` to prevent duplicate broadcasts across restarts.
+- **Idempotent Daily Scheduler**: posts once per calendar day at each guild's configured hour and sub-minute delay in `ANIDAY_TIMEZONE` (default `00:00:10 America/New_York`), tracking `last_posted_date` to prevent duplicate broadcasts across restarts.
 
 ## Project Structure
 
@@ -62,7 +62,7 @@ Pure-Go Discord bot for browsing, moderating community submissions, and automati
     │   └── submit_helpers.go    # Shared dedupe, AniList, reviewer auth, and card updates
     └── events/
         ├── interactions.go      # Interaction router (commands, buttons, modals)
-        ├── scheduler.go         # Daily UTC broadcast ticker
+        ├── scheduler.go         # Daily timezone-aware broadcast ticker
         └── guild.go             # GuildDelete cleanup handler
 ```
 
@@ -70,8 +70,8 @@ Pure-Go Discord bot for browsing, moderating community submissions, and automati
 
 | Command | Access | Description |
 |---|---|---|
-| `/daily [date]` | Everyone | Show AniDay entries for today UTC or an optional date (`MM-DD`, `Dec 08`, `yesterday`, `Feb 29`). |
-| `/yesterday` | Everyone | Show AniDay entries from yesterday (UTC). |
+| `/daily [date]` | Everyone | Show AniDay entries for today (`ANIDAY_TIMEZONE`, default Eastern) or an optional date (`MM-DD`, `Dec 08`, `yesterday`, `Feb 29`). |
+| `/yesterday` | Everyone | Show AniDay entries from yesterday (`ANIDAY_TIMEZONE`, default Eastern). |
 | `/random` | Everyone | Show a random entry from the archive with pagination for its calendar day. |
 | `/submit <image> <date> [title] [media_type] [nsfw]` | Everyone | Submit an image for moderator review (requires `ANIDAY_REVIEW_CHANNEL_ID`). |
 | `/auto on` / `/auto off` | Manage Server | Enable or disable automatic daily posts in the current channel. |
@@ -93,7 +93,9 @@ Without Doppler, AniDay2 optionally loads `ANIDAY_ENV_FILE` (errors if explicitl
 | `ANIDAY_ENV_FILE` | (optional) | Explicit env file path (overrides `~/.config/aniday/env` and `./.env`). |
 | `ANIDAY_DATA_DIR` | `./data` | Directory containing `aniday.db`, `images/`, and `pending/`. |
 | `ANIDAY_DB_PATH` | `<ANIDAY_DATA_DIR>/aniday.db` | Optional explicit path to the SQLite database. |
-| `ANIDAY_POST_HOUR_UTC` | `6` | Default UTC hour (`0` to `23`) used when `/auto on` subscribes a guild. |
+| `ANIDAY_TIMEZONE` | `America/New_York` | IANA timezone for daily posts and `/daily` / `/yesterday` rollover (`Local` is rejected). |
+| `ANIDAY_POST_HOUR` | `0` | Default hour (`0` to `23` in `ANIDAY_TIMEZONE`) used when `/auto on` subscribes a guild. |
+| `ANIDAY_POST_DELAY_SECONDS` | `10` | Sub-minute delay (`0` to `59` seconds past the scheduled hour) before posting. |
 | `ANIDAY_GUILD_ID` | (empty) | Optional guild ID for instant slash-command registration during development. |
 | `ANIDAY_REVIEW_CHANNEL_ID` | (empty) | Discord channel ID for `/submit` moderation cards (disables `/submit` when unset). |
 | `ANIDAY_OWNER_USER_ID` | (empty) | Optional Discord user ID granted moderator access in the review channel. |

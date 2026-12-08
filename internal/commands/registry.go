@@ -29,7 +29,7 @@ func Commands() []*discordgo.ApplicationCommand {
 		},
 		{
 			Name:        "yesterday",
-			Description: "Show AniDay entries from yesterday (UTC)",
+			Description: "Show AniDay entries from yesterday",
 		},
 		{
 			Name:        "random",

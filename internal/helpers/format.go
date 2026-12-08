@@ -13,7 +13,6 @@ import (
 const (
 	maxSynopsisRunes = 1016
 	maxCreditRunes   = 64
-	redditBaseURL    = "https://www.reddit.com"
 )
 
 var (
@@ -98,22 +97,14 @@ func formatInfo(entry models.Entry) string {
 	return strings.Join(lines, "\n")
 }
 
-// formatLinks joins non-empty AniList links, Reddit links, and community
-// submitter credits with " | ". Community credits sanitize markdown and
-// Discord mentions so untrusted usernames cannot inject formatting or pings.
+// formatLinks joins non-empty AniList links and community submitter credits
+// with " | ". Community credits sanitize markdown and Discord mentions so
+// untrusted usernames cannot inject formatting or pings.
 func formatLinks(entry models.Entry) string {
 	var parts []string
 
 	if url := strings.TrimSpace(entry.AniListURL); url != "" {
 		parts = append(parts, fmt.Sprintf("[AniList](%s)", url))
-	}
-
-	if reddit := resolveRedditURL(entry.SourcePermalink); reddit != "" {
-		label := "Reddit"
-		if author := sanitizeCredit(entry.SourceAuthor); author != "" {
-			label = fmt.Sprintf("Reddit (u/%s)", author)
-		}
-		parts = append(parts, fmt.Sprintf("[%s](%s)", label, reddit))
 	}
 
 	if entry.Method == models.MethodCommunity {
@@ -123,19 +114,6 @@ func formatLinks(entry models.Entry) string {
 	}
 
 	return strings.Join(parts, " | ")
-}
-
-func resolveRedditURL(permalink string) string {
-	trimmed := strings.TrimSpace(permalink)
-	if trimmed == "" {
-		return ""
-	}
-
-	if strings.HasPrefix(trimmed, "/") {
-		return redditBaseURL + trimmed
-	}
-
-	return trimmed
 }
 
 // sanitizeCredit collapses whitespace, clamps length, escapes Discord markdown

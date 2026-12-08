@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -22,19 +23,31 @@ func (h *Handler) handleAuto(s *discordgo.Session, i *discordgo.InteractionCreat
 
 	switch sub {
 	case "on":
-		if err := h.DB.SetAutoChannel(ctx, i.GuildID, i.ChannelID, h.PostHourUTC); err != nil {
+		if err := h.DB.SetAutoChannel(ctx, i.GuildID, i.ChannelID, h.PostHour); err != nil {
 			h.logf("auto on failed: %v", err)
 			h.replyEphemeral(s, i, "Failed to enable automatic daily posts. Please try again.")
 			return
+		}
+
+		delaySec := 0
+		if h.PostDelay >= 0 && h.PostDelay < time.Minute {
+			delaySec = int(h.PostDelay / time.Second)
+		}
+
+		locName := "UTC"
+		if h.Location != nil {
+			locName = h.Location.String()
 		}
 
 		h.replyPublic(
 			s,
 			i,
 			fmt.Sprintf(
-				"Automatic daily AniDay posts enabled in <#%s> at %02d:00 UTC.",
+				"Automatic daily AniDay posts enabled in <#%s> at %02d:00:%02d (%s).",
 				i.ChannelID,
-				h.PostHourUTC,
+				h.PostHour,
+				delaySec,
+				locName,
 			),
 		)
 

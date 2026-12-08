@@ -88,30 +88,69 @@ func TestParseUserDate(t *testing.T) {
 
 	tests := []struct {
 		input     string
+		refTime   time.Time
 		wantKey   string
 		wantLabel string
 		wantErr   bool
 	}{
-		{input: "", wantKey: "12-08", wantLabel: "December 08"},
-		{input: "today", wantKey: "12-08", wantLabel: "December 08"},
-		{input: "yesterday", wantKey: "12-07", wantLabel: "December 07"},
-		{input: "YESTERDAY", wantKey: "12-07", wantLabel: "December 07"},
-		{input: "12-08", wantKey: "12-08", wantLabel: "December 08"},
-		{input: "2/29", wantKey: "02-29", wantLabel: "February 29"},
-		{input: "02-29", wantKey: "02-29", wantLabel: "February 29"},
-		{input: "Feb 29", wantKey: "02-29", wantLabel: "February 29"},
-		{input: "Dec 8", wantKey: "12-08", wantLabel: "December 08"},
-		{input: "Dec 08", wantKey: "12-08", wantLabel: "December 08"},
-		{input: "December 8th", wantKey: "12-08", wantLabel: "December 08"},
-		{input: "8 December", wantKey: "12-08", wantLabel: "December 08"},
-		{input: "02-30", wantErr: true},
-		{input: "04-31", wantErr: true},
-		{input: "13-01", wantErr: true},
-		{input: "not a date", wantErr: true},
+		{input: "", refTime: now, wantKey: "12-08", wantLabel: "December 08"},
+		{input: "today", refTime: now, wantKey: "12-08", wantLabel: "December 08"},
+		{input: "yesterday", refTime: now, wantKey: "12-07", wantLabel: "December 07"},
+		{input: "YESTERDAY", refTime: now, wantKey: "12-07", wantLabel: "December 07"},
+		{input: "12-08", refTime: now, wantKey: "12-08", wantLabel: "December 08"},
+		{input: "2/29", refTime: now, wantKey: "02-29", wantLabel: "February 29"},
+		{input: "02-29", refTime: now, wantKey: "02-29", wantLabel: "February 29"},
+		{input: "Feb 29", refTime: now, wantKey: "02-29", wantLabel: "February 29"},
+		{input: "Dec 8", refTime: now, wantKey: "12-08", wantLabel: "December 08"},
+		{input: "Dec 08", refTime: now, wantKey: "12-08", wantLabel: "December 08"},
+		{input: "December 8th", refTime: now, wantKey: "12-08", wantLabel: "December 08"},
+		{input: "8 December", refTime: now, wantKey: "12-08", wantLabel: "December 08"},
+		{input: "02-30", refTime: now, wantErr: true},
+		{input: "04-31", refTime: now, wantErr: true},
+		{input: "13-01", refTime: now, wantErr: true},
+		{input: "not a date", refTime: now, wantErr: true},
 	}
 
+	nyLoc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation America/New_York: %v", err)
+	}
+	// 2026-12-08 23:30:00 America/New_York equals 2026-12-09 04:30:00 UTC.
+	nyLate := time.Date(2026, time.December, 8, 23, 30, 0, 0, nyLoc)
+	nySpringAfter := time.Date(2026, time.March, 9, 0, 15, 0, 0, nyLoc)
+	tests = append(tests,
+		struct {
+			input     string
+			refTime   time.Time
+			wantKey   string
+			wantLabel string
+			wantErr   bool
+		}{input: "", refTime: nyLate, wantKey: "12-08", wantLabel: "December 08"},
+		struct {
+			input     string
+			refTime   time.Time
+			wantKey   string
+			wantLabel string
+			wantErr   bool
+		}{input: "today", refTime: nyLate, wantKey: "12-08", wantLabel: "December 08"},
+		struct {
+			input     string
+			refTime   time.Time
+			wantKey   string
+			wantLabel string
+			wantErr   bool
+		}{input: "yesterday", refTime: nyLate, wantKey: "12-07", wantLabel: "December 07"},
+		struct {
+			input     string
+			refTime   time.Time
+			wantKey   string
+			wantLabel string
+			wantErr   bool
+		}{input: "yesterday", refTime: nySpringAfter, wantKey: "03-08", wantLabel: "March 08"},
+	)
+
 	for _, tc := range tests {
-		key, label, err := helpers.ParseUserDate(tc.input, now)
+		key, label, err := helpers.ParseUserDate(tc.input, tc.refTime)
 		if tc.wantErr {
 			if err == nil {
 				t.Errorf("ParseUserDate(%q): expected error, got (%q, %q)", tc.input, key, label)
@@ -254,8 +293,24 @@ func TestBuildEntryPayloadExpandedSanitizationAndModes(t *testing.T) {
 	if !strings.Contains(info, "**Chapters:** 42") {
 		t.Fatalf("expected Chapters in manga info, got %q", info)
 	}
-	if !strings.Contains(info, "https://www.reddit.com/r/AnimeCalendar/comments/abc/december_8th/") {
-		t.Fatalf("expected full Reddit URL in info, got %q", info)
+	if !strings.Contains(info, "[AniList](https://anilist.co/manga/1)") {
+		t.Fatalf("expected AniList link in info, got %q", info)
+	}
+	if strings.Contains(info, "reddit.com") || strings.Contains(info, "Reddit") || strings.Contains(info, "poster1") {
+		t.Fatalf("unexpected Reddit link or non-community author in info: %q", info)
+	}
+
+	// Community entry with AniListURL joins AniList link and submitter credit.
+	communityEntry := entry
+	communityEntry.Method = models.MethodCommunity
+	communityEntry.SourceAuthor = "kurisu"
+	communityPayload, err := helpers.BuildEntryPayload(context.Background(), localBlobs, communityEntry, 0, 1, true)
+	if err != nil {
+		t.Fatalf("BuildEntryPayload community: %v", err)
+	}
+	communityInfo := communityPayload.Embed.Fields[1].Value
+	if !strings.Contains(communityInfo, "[AniList](https://anilist.co/manga/1) | Submitted by kurisu") {
+		t.Fatalf("expected joined AniList and community credit, got %q", communityInfo)
 	}
 
 	// R2 public URL mode omits local attachment and links directly.

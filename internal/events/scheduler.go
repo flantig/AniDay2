@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	schedulerInterval = time.Minute
-	schedulerTickCap  = 45 * time.Second
+	schedulerTickCap     = 45 * time.Second
+	schedulerWakeCushion = 25 * time.Millisecond
+	schedulerMinDelay    = 10 * time.Millisecond
 )
 
 type MessageSender func(channelID string, data *discordgo.MessageSend) error
@@ -24,17 +25,21 @@ type Scheduler struct {
 	Blobs        store.BlobStore
 	FetchChannel commands.ChannelFetcher
 	SendMessage  MessageSender
+	Location     *time.Location
+	PostDelay    time.Duration
 	Now          func() time.Time
 	Logger       *log.Logger
 }
 
 // NewScheduler constructs a Scheduler wired to a live discordgo session for
-// channel NSFW lookups and message delivery. Uses time.Now by default; tests
-// may initialize Scheduler directly with stubbed FetchChannel, SendMessage, and Now.
+// channel NSFW lookups, timezone-aware daily scheduling, and message delivery.
+// Tests may initialize Scheduler directly with stubbed dependencies and Now.
 func NewScheduler(
 	db *store.DB,
 	blobs store.BlobStore,
 	session *discordgo.Session,
+	loc *time.Location,
+	postDelay time.Duration,
 	logger *log.Logger,
 ) *Scheduler {
 	return &Scheduler{
@@ -45,37 +50,40 @@ func NewScheduler(
 			_, err := session.ChannelMessageSendComplex(channelID, data)
 			return err
 		},
-		Now:    time.Now,
-		Logger: logger,
+		Location:  loc,
+		PostDelay: postDelay,
+		Now:       time.Now,
+		Logger:    logger,
 	}
 }
 
-// Start executes one immediate tick and then runs every minute until ctx is
-// canceled. Each tick runs under a 45-second timeout (schedulerTickCap) so slow
-// Discord or SQLite operations cannot overlap the next scheduled tick.
+// Start executes one immediate tick and then wakes via NextTickDelay (postDelay
+// plus a 25ms cushion past each minute boundary) until ctx is canceled. Each
+// tick runs under a 45-second timeout (schedulerTickCap) to avoid overlap.
 func (s *Scheduler) Start(ctx context.Context) {
 	s.runTick(ctx)
 
-	ticker := time.NewTicker(schedulerInterval)
-	defer ticker.Stop()
+	timer := time.NewTimer(NextTickDelay(s.nowLocal(), s.PostDelay))
+	defer timer.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			s.runTick(ctx)
+			timer.Reset(NextTickDelay(s.nowLocal(), s.PostDelay))
 		}
 	}
 }
 
-// Tick lists all enabled subscriptions and posts today's first UTC entry for
-// each guild whose PostHourUTC matches the current UTC hour and whose
-// LastPostedDate is not already today. Stops iterating early if ctx is canceled.
+// Tick lists all enabled subscriptions and posts today's first entry (in the
+// configured timezone) for each guild whose effective target hour matches now,
+// whose sub-minute delay has elapsed, and whose LastPostedDate is not today.
 func (s *Scheduler) Tick(ctx context.Context) {
-	nowUTC := s.nowUTC()
-	todayDate := nowUTC.Format("2006-01-02")
-	dayKey := nowUTC.Format("01-02")
+	now := s.nowLocal()
+	todayDate := now.Format("2006-01-02")
+	dayKey := now.Format("01-02")
 
 	subs, err := s.DB.ListEnabledSubscriptions(ctx)
 	if err != nil {
@@ -83,11 +91,18 @@ func (s *Scheduler) Tick(ctx context.Context) {
 		return
 	}
 
+	elapsedInHour := time.Duration(now.Minute())*time.Minute +
+		time.Duration(now.Second())*time.Second +
+		time.Duration(now.Nanosecond())
+	delay := clampSubMinuteDelay(s.PostDelay)
+
 	for _, sub := range subs {
 		if ctx.Err() != nil {
 			return
 		}
-		if nowUTC.Hour() != sub.PostHourUTC || sub.LastPostedDate == todayDate {
+
+		targetHour := effectivePostHour(now, sub.PostHour)
+		if now.Hour() != targetHour || elapsedInHour < delay || sub.LastPostedDate == todayDate {
 			continue
 		}
 
@@ -105,7 +120,7 @@ func (s *Scheduler) runTick(parent context.Context) {
 // postForGuild evaluates the live dual NSFW gate (subscription flag plus
 // channel or thread-parent NSFW check), renders page 1 collapsed, and posts it.
 // MarkPostedDate is called only after a successful send so transient failures
-// retry on the next minute's tick within the same UTC hour.
+// retry on the next tick within the same calendar day.
 func (s *Scheduler) postForGuild(
 	ctx context.Context,
 	sub models.Subscription,
@@ -149,12 +164,56 @@ func (s *Scheduler) postForGuild(
 	}
 }
 
-func (s *Scheduler) nowUTC() time.Time {
-	if s.Now != nil {
-		return s.Now().UTC()
+// NextTickDelay computes the wait duration until the next postDelay boundary
+// plus a 25ms wake cushion. Anchors minuteStart via instant arithmetic (Add) so
+// fall-back DST passes stay monotonic, and compares uncushioned targets before
+// adding schedulerWakeCushion so wakeups inside [offset, offset+25ms) advance.
+func NextTickDelay(now time.Time, postDelay time.Duration) time.Duration {
+	offset := clampSubMinuteDelay(postDelay)
+	minuteStart := now.Add(-time.Duration(now.Second())*time.Second - time.Duration(now.Nanosecond()))
+	baseTarget := minuteStart.Add(offset)
+
+	for !baseTarget.After(now) {
+		baseTarget = baseTarget.Add(time.Minute)
 	}
 
-	return time.Now().UTC()
+	delay := baseTarget.Add(schedulerWakeCushion).Sub(now)
+	if delay < schedulerMinDelay {
+		return schedulerMinDelay
+	}
+
+	return delay
+}
+
+func clampSubMinuteDelay(d time.Duration) time.Duration {
+	if d < 0 || d >= time.Minute {
+		return 0
+	}
+
+	return d
+}
+
+// effectivePostHour resolves configuredHour in now.Location, advancing to the
+// post-transition hour when spring-forward DST skips that wall-clock hour.
+func effectivePostHour(now time.Time, configuredHour int) int {
+	probe := time.Date(now.Year(), now.Month(), now.Day(), configuredHour, 0, 0, 0, now.Location())
+	if probe.Hour() != configuredHour {
+		return probe.Add(time.Hour).Hour()
+	}
+
+	return configuredHour
+}
+
+func (s *Scheduler) nowLocal() time.Time {
+	now := time.Now()
+	if s.Now != nil {
+		now = s.Now()
+	}
+	if s.Location != nil {
+		return now.In(s.Location)
+	}
+
+	return now.UTC()
 }
 
 func (s *Scheduler) logf(format string, args ...any) {

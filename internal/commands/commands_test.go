@@ -2,9 +2,13 @@ package commands_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
+	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -185,8 +189,9 @@ func TestSchedulerDuplicatePostPreventionAndFaultIsolation(t *testing.T) {
 
 	sent := make(map[string]int)
 	sched := &events.Scheduler{
-		DB:    db,
-		Blobs: &memoryBlobStore{publicBaseURL: "https://cdn.example.com"},
+		DB:       db,
+		Blobs:    &memoryBlobStore{publicBaseURL: "https://cdn.example.com"},
+		Location: time.UTC,
 		FetchChannel: func(channelID string) (*discordgo.Channel, error) {
 			return &discordgo.Channel{ID: channelID, NSFW: false}, nil
 		},
@@ -256,5 +261,233 @@ func seedEntry(t *testing.T, db *store.DB, dayKey, sha, title string, nsfw bool)
 	)
 	if err != nil {
 		t.Fatalf("seedEntry: %v", err)
+	}
+}
+
+func TestSchedulerEasternTimeDelayDSTAndDuplicateGuard(t *testing.T) {
+	nyLoc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation America/New_York: %v", err)
+	}
+
+	db, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	seedEntry(t, db, "12-09", "sha-est", "EST Entry", false)
+	seedEntry(t, db, "07-09", "sha-edt", "EDT Entry", false)
+
+	if err := db.SetAutoChannel(ctx, "g-est", "ch-est", 0); err != nil {
+		t.Fatalf("SetAutoChannel g-est: %v", err)
+	}
+
+	now := time.Date(2026, time.December, 9, 0, 0, 5, 0, nyLoc)
+	sent := make(map[string]int)
+	sched := &events.Scheduler{
+		DB:        db,
+		Blobs:     &memoryBlobStore{publicBaseURL: "https://cdn.example.com"},
+		Location:  nyLoc,
+		PostDelay: 10 * time.Second,
+		FetchChannel: func(channelID string) (*discordgo.Channel, error) {
+			return &discordgo.Channel{ID: channelID, NSFW: false}, nil
+		},
+		SendMessage: func(channelID string, _ *discordgo.MessageSend) error {
+			sent[channelID]++
+			return nil
+		},
+		Now:    func() time.Time { return now },
+		Logger: log.New(io.Discard, "", 0),
+	}
+
+	// Pre-delay at 00:00:05 EST must not post.
+	sched.Tick(ctx)
+	if sent["ch-est"] != 0 {
+		t.Fatalf("expected 0 sends before 10s delay, got %d", sent["ch-est"])
+	}
+
+	// At 00:00:10 EST, posts Dec 9 entry.
+	now = time.Date(2026, time.December, 9, 0, 0, 10, 0, nyLoc)
+	sched.Tick(ctx)
+	if sent["ch-est"] != 1 {
+		t.Fatalf("expected 1 send at 00:00:10 EST, got %d", sent["ch-est"])
+	}
+
+	// Subsequent tick on 2026-12-09 EST must not duplicate.
+	now = time.Date(2026, time.December, 9, 0, 1, 10, 0, nyLoc)
+	sched.Tick(ctx)
+	if sent["ch-est"] != 1 {
+		t.Fatalf("duplicate post occurred on EST date: count=%d", sent["ch-est"])
+	}
+
+	// In EDT (UTC-4), 00:00:10 EDT posts July 9 entry.
+	now = time.Date(2026, time.July, 9, 0, 0, 10, 0, nyLoc)
+	sched.Tick(ctx)
+	if sent["ch-est"] != 2 {
+		t.Fatalf("expected 2nd send at 00:00:10 EDT, got %d", sent["ch-est"])
+	}
+}
+
+type recordedCmdReq struct {
+	Method string
+	Path   string
+	Body   string
+}
+
+type cmdRoundTripper struct {
+	mu       sync.Mutex
+	requests []recordedCmdReq
+}
+
+func (rt *cmdRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	var body string
+	if req.Body != nil {
+		raw, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		body = string(raw)
+	}
+
+	rt.mu.Lock()
+	rt.requests = append(rt.requests, recordedCmdReq{
+		Method: req.Method,
+		Path:   req.URL.Path,
+		Body:   body,
+	})
+	rt.mu.Unlock()
+
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"id":"msg-1"}`)),
+		Request:    req,
+	}, nil
+}
+
+func (rt *cmdRoundTripper) snapshot() []recordedCmdReq {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	out := make([]recordedCmdReq, len(rt.requests))
+	copy(out, rt.requests)
+	return out
+}
+
+func TestAutoOnAndDailyEasternRollover(t *testing.T) {
+	nyLoc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation America/New_York: %v", err)
+	}
+
+	db, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer db.Close()
+
+	seedEntry(t, db, "12-07", "sha-dec7", "Dec 7 Title", false)
+	seedEntry(t, db, "12-08", "sha-dec8", "Dec 8 Title", false)
+	seedEntry(t, db, "12-09", "sha-dec9", "Dec 9 Title", false)
+
+	rt := &cmdRoundTripper{}
+	s, err := discordgo.New("Bot test-token")
+	if err != nil {
+		t.Fatalf("discordgo.New: %v", err)
+	}
+	s.Client = &http.Client{Transport: rt}
+	s.StateEnabled = true
+
+	// 2026-12-08 23:30:00 America/New_York equals 2026-12-09 04:30:00 UTC.
+	h := &commands.Handler{
+		DB:        db,
+		Blobs:     &memoryBlobStore{publicBaseURL: "https://cdn.example.com"},
+		Location:  nyLoc,
+		PostHour:  0,
+		PostDelay: 10 * time.Second,
+		Now:       func() time.Time { return time.Date(2026, time.December, 8, 23, 30, 0, 0, nyLoc) },
+		Logger:    log.New(io.Discard, "", 0),
+	}
+
+	autoInter := &discordgo.InteractionCreate{
+		Interaction: &discordgo.Interaction{
+			ID:        "int-auto",
+			AppID:     "app-1",
+			Token:     "tok-auto",
+			Type:      discordgo.InteractionApplicationCommand,
+			GuildID:   "g-auto",
+			ChannelID: "ch-auto",
+			Member: &discordgo.Member{
+				Permissions: discordgo.PermissionManageServer,
+				User:        &discordgo.User{ID: "u-admin"},
+			},
+			Data: discordgo.ApplicationCommandInteractionData{
+				Name: "auto",
+				Options: []*discordgo.ApplicationCommandInteractionDataOption{
+					{Name: "on", Type: discordgo.ApplicationCommandOptionSubCommand},
+				},
+			},
+		},
+	}
+	h.HandleCommand(s, autoInter)
+
+	reqs := rt.snapshot()
+	if len(reqs) != 1 {
+		t.Fatalf("expected 1 request after /auto on, got %d", len(reqs))
+	}
+	var autoResp discordgo.InteractionResponse
+	if err := json.Unmarshal([]byte(reqs[0].Body), &autoResp); err != nil {
+		t.Fatalf("unmarshal /auto on response: %v", err)
+	}
+	wantAuto := "Automatic daily AniDay posts enabled in <#ch-auto> at 00:00:10 (America/New_York)."
+	if autoResp.Data == nil || autoResp.Data.Content != wantAuto {
+		t.Fatalf("unexpected /auto on reply: %+v", autoResp.Data)
+	}
+	sub, err := db.GetSubscription(context.Background(), "g-auto")
+	if err != nil || sub == nil || !sub.Enabled || sub.ChannelID != "ch-auto" || sub.PostHour != 0 {
+		t.Fatalf("unexpected stored subscription after /auto on: sub=%+v err=%v", sub, err)
+	}
+
+	dailyInter := &discordgo.InteractionCreate{
+		Interaction: &discordgo.Interaction{
+			ID:        "int-daily",
+			AppID:     "app-1",
+			Token:     "tok-daily",
+			Type:      discordgo.InteractionApplicationCommand,
+			GuildID:   "g-auto",
+			ChannelID: "ch-auto",
+			Data:      discordgo.ApplicationCommandInteractionData{Name: "daily"},
+		},
+	}
+	h.HandleCommand(s, dailyInter)
+
+	reqs = rt.snapshot()
+	if len(reqs) != 3 {
+		t.Fatalf("expected 3 total requests after /daily, got %d", len(reqs))
+	}
+	if !strings.Contains(reqs[2].Body, "December 08") || !strings.Contains(reqs[2].Body, "Dec 8 Title") {
+		t.Fatalf("expected /daily at 23:30 EST to show December 08, got %s", reqs[2].Body)
+	}
+
+	yestInter := &discordgo.InteractionCreate{
+		Interaction: &discordgo.Interaction{
+			ID:        "int-yest",
+			AppID:     "app-1",
+			Token:     "tok-yest",
+			Type:      discordgo.InteractionApplicationCommand,
+			GuildID:   "g-auto",
+			ChannelID: "ch-auto",
+			Data:      discordgo.ApplicationCommandInteractionData{Name: "yesterday"},
+		},
+	}
+	h.HandleCommand(s, yestInter)
+
+	reqs = rt.snapshot()
+	if len(reqs) != 5 {
+		t.Fatalf("expected 5 total requests after /yesterday, got %d", len(reqs))
+	}
+	if !strings.Contains(reqs[4].Body, "December 07") || !strings.Contains(reqs[4].Body, "Dec 7 Title") {
+		t.Fatalf("expected /yesterday at 23:30 EST to show December 07, got %s", reqs[4].Body)
 	}
 }

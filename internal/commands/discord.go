@@ -173,12 +173,18 @@ func (h *Handler) reply(
 	}
 }
 
-func (h *Handler) nowUTC() time.Time {
+// nowLocal returns the current time in h.Location, falling back to UTC if
+// h.Location is nil so tests and callers without an explicit zone stay deterministic.
+func (h *Handler) nowLocal() time.Time {
+	now := time.Now()
 	if h.Now != nil {
-		return h.Now().UTC()
+		now = h.Now()
+	}
+	if h.Location != nil {
+		return now.In(h.Location)
 	}
 
-	return time.Now().UTC()
+	return now.UTC()
 }
 
 func (h *Handler) logf(format string, args ...any) {

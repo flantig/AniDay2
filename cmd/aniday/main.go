@@ -73,7 +73,9 @@ func main() {
 		SubmitLimiter:   submitLimiter,
 		ReviewChannelID: cfg.reviewChannelID,
 		OwnerUserID:     cfg.ownerUserID,
-		PostHourUTC:     cfg.postHourUTC,
+		Location:        cfg.location,
+		PostHour:        cfg.postHour,
+		PostDelay:       cfg.postDelay,
 		Now:             time.Now,
 		Logger:          logger,
 	}
@@ -92,10 +94,12 @@ func main() {
 	}
 
 	logger.Printf(
-		"bot ready user=%s guild_sync=%q post_hour_utc=%02d r2_mode=%t r2_poller=%t submit_enabled=%t",
+		"bot ready user=%s guild_sync=%q tz=%s post_time=%02d:00:%02d r2_mode=%t r2_poller=%t submit_enabled=%t",
 		session.State.User.Username,
 		cfg.guildID,
-		cfg.postHourUTC,
+		cfg.location.String(),
+		cfg.postHour,
+		int(cfg.postDelay/time.Second),
 		blobs.UsesPublicURL(),
 		r2Poller.Enabled(),
 		cfg.reviewChannelID != "",
@@ -104,7 +108,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	scheduler := events.NewScheduler(db, blobs, session, logger)
+	scheduler := events.NewScheduler(db, blobs, session, cfg.location, cfg.postDelay, logger)
 
 	var wg sync.WaitGroup
 	wg.Add(1)

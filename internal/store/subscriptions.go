@@ -15,9 +15,10 @@ const subscriptionSelectCols = `
 `
 
 // SetAutoChannel upserts guildID to enable automatic daily posts in channelID
-// at postHourUTC. On conflict, updates channel_id, post_hour_utc, enabled=1,
-// and updated_at while preserving existing nsfw_enabled and last_posted_date.
-func (db *DB) SetAutoChannel(ctx context.Context, guildID, channelID string, postHourUTC int) error {
+// at postHour (stored in post_hour_utc for SQLite compatibility). On conflict,
+// updates channel_id, post_hour_utc, enabled=1, and updated_at while preserving
+// existing nsfw_enabled and last_posted_date.
+func (db *DB) SetAutoChannel(ctx context.Context, guildID, channelID string, postHour int) error {
 	now := formatTime(time.Now().UTC())
 
 	_, err := db.sql.ExecContext(
@@ -32,7 +33,7 @@ func (db *DB) SetAutoChannel(ctx context.Context, guildID, channelID string, pos
 			updated_at = excluded.updated_at`,
 		guildID,
 		channelID,
-		postHourUTC,
+		postHour,
 		now,
 	)
 	if err != nil {
@@ -148,9 +149,10 @@ func (db *DB) ListEnabledSubscriptions(ctx context.Context) ([]models.Subscripti
 	return subs, nil
 }
 
-// MarkPostedDate stores utcDate (YYYY-MM-DD) in last_posted_date for guildID so
-// the scheduler skips duplicate posts for the rest of the same UTC hour.
-func (db *DB) MarkPostedDate(ctx context.Context, guildID, utcDate string) error {
+// MarkPostedDate stores postedDate (YYYY-MM-DD in the bot's configured
+// timezone) in last_posted_date for guildID so the scheduler skips duplicate
+// posts for the remainder of that calendar day.
+func (db *DB) MarkPostedDate(ctx context.Context, guildID, postedDate string) error {
 	now := formatTime(time.Now().UTC())
 
 	_, err := db.sql.ExecContext(
@@ -158,7 +160,7 @@ func (db *DB) MarkPostedDate(ctx context.Context, guildID, utcDate string) error
 		`UPDATE guild_subscriptions
 		SET last_posted_date = ?, updated_at = ?
 		WHERE guild_id = ?`,
-		utcDate,
+		postedDate,
 		now,
 		guildID,
 	)
@@ -199,7 +201,7 @@ func scanSubscription(s rowScanner) (models.Subscription, error) {
 	err := s.Scan(
 		&sub.GuildID,
 		&sub.ChannelID,
-		&sub.PostHourUTC,
+		&sub.PostHour,
 		&enabled,
 		&nsfw,
 		&sub.LastPostedDate,

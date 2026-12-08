@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+	_ "time/tzdata"
 
 	"github.com/flantig/AniDay2/internal/store"
 )
@@ -16,7 +18,9 @@ type config struct {
 	token                 string
 	dataDir               string
 	dbPath                string
-	postHourUTC           int
+	location              *time.Location
+	postHour              int
+	postDelay             time.Duration
 	guildID               string
 	reviewChannelID       string
 	ownerUserID           string
@@ -49,8 +53,9 @@ func loadConfig() (config, error) {
 }
 
 // parseConfig normalizes DISCORD_TOKEN (stripping an optional "Bot " prefix),
-// applies defaults for data/DB paths, UTC post hour (0-23), and 70% R2 budget
-// caps, and falls back ANIDAY_CF_API_TOKEN to CLOUDFLARE_ANIDAY_R2.
+// loads ANIDAY_TIMEZONE (default "America/New_York", rejecting "Local") and
+// schedule hour/sub-minute delay, applies defaults for data/DB paths and 70% R2
+// budget caps, and falls back ANIDAY_CF_API_TOKEN to CLOUDFLARE_ANIDAY_R2.
 func parseConfig(lookup func(string) string) (config, error) {
 	token := strings.TrimSpace(lookup("DISCORD_TOKEN"))
 	token = strings.TrimSpace(strings.TrimPrefix(token, "Bot "))
@@ -68,13 +73,26 @@ func parseConfig(lookup func(string) string) (config, error) {
 		dbPath = filepath.Join(dataDir, "aniday.db")
 	}
 
-	postHourUTC := 6
-	if rawHour := strings.TrimSpace(lookup("ANIDAY_POST_HOUR_UTC")); rawHour != "" {
-		hour, err := strconv.Atoi(rawHour)
-		if err != nil || hour < 0 || hour > 23 {
-			return config{}, fmt.Errorf("ANIDAY_POST_HOUR_UTC must be an integer from 0 to 23")
-		}
-		postHourUTC = hour
+	tz := strings.TrimSpace(lookup("ANIDAY_TIMEZONE"))
+	if tz == "" {
+		tz = "America/New_York"
+	}
+	if strings.EqualFold(tz, "Local") {
+		return config{}, fmt.Errorf("ANIDAY_TIMEZONE must be an explicit IANA timezone (not Local)")
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return config{}, fmt.Errorf("load ANIDAY_TIMEZONE %q: %w", tz, err)
+	}
+
+	postHour, err := parseBoundedInt(lookup("ANIDAY_POST_HOUR"), 0, 0, 23, "ANIDAY_POST_HOUR")
+	if err != nil {
+		return config{}, err
+	}
+
+	delaySec, err := parseBoundedInt(lookup("ANIDAY_POST_DELAY_SECONDS"), 10, 0, 59, "ANIDAY_POST_DELAY_SECONDS")
+	if err != nil {
+		return config{}, err
 	}
 
 	maxStorage, err := parsePositiveInt64(lookup("ANIDAY_R2_MAX_STORAGE_BYTES"), store.DefaultR2MaxStorageBytes, "ANIDAY_R2_MAX_STORAGE_BYTES")
@@ -103,7 +121,9 @@ func parseConfig(lookup func(string) string) (config, error) {
 		token:                 token,
 		dataDir:               dataDir,
 		dbPath:                dbPath,
-		postHourUTC:           postHourUTC,
+		location:              loc,
+		postHour:              postHour,
+		postDelay:             time.Duration(delaySec) * time.Second,
 		guildID:               strings.TrimSpace(lookup("ANIDAY_GUILD_ID")),
 		reviewChannelID:       strings.TrimSpace(lookup("ANIDAY_REVIEW_CHANNEL_ID")),
 		ownerUserID:           strings.TrimSpace(lookup("ANIDAY_OWNER_USER_ID")),
@@ -216,6 +236,22 @@ func parseNonNegativeInt64(raw, name string) (int64, error) {
 	val, err := strconv.ParseInt(trimmed, 10, 64)
 	if err != nil || val < 0 {
 		return 0, fmt.Errorf("%s must be a non-negative integer", name)
+	}
+
+	return val, nil
+}
+
+// parseBoundedInt parses raw as a base-10 integer within [min, max], returning
+// def when raw is blank. Fails closed on non-numeric or out-of-range inputs.
+func parseBoundedInt(raw string, def, min, max int, name string) (int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return def, nil
+	}
+
+	val, err := strconv.Atoi(trimmed)
+	if err != nil || val < min || val > max {
+		return 0, fmt.Errorf("%s must be an integer from %d to %d", name, min, max)
 	}
 
 	return val, nil

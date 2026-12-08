@@ -27,7 +27,9 @@ type Handler struct {
 	SubmitLimiter   *RateLimiter
 	ReviewChannelID string
 	OwnerUserID     string
-	PostHourUTC     int
+	Location        *time.Location
+	PostHour        int
+	PostDelay       time.Duration
 	Now             func() time.Time
 	Logger          *log.Logger
 }
@@ -95,17 +97,17 @@ func (h *Handler) HandleButton(s *discordgo.Session, i *discordgo.InteractionCre
 	h.editPayload(s, i, payload, true)
 }
 
-// handleDaily defers a public reply before parsing rawDate in UTC and querying
-// SQLite so image loading cannot hit Discord's 3-second interaction deadline.
-// Always starts on page 1 collapsed (expanded=false) without clearing prior
-// attachments because the deferred response has none yet.
+// handleDaily defers a public reply before parsing rawDate in the configured
+// timezone and querying SQLite so image loading cannot hit Discord's 3-second
+// interaction deadline. Always starts on page 1 collapsed (expanded=false)
+// without clearing prior attachments because the deferred response has none yet.
 func (h *Handler) handleDaily(s *discordgo.Session, i *discordgo.InteractionCreate, rawDate string) {
 	if err := deferResponse(s, i, discordgo.InteractionResponseDeferredChannelMessageWithSource); err != nil {
 		h.logf("daily defer failed: %v", err)
 		return
 	}
 
-	dayKey, label, err := helpers.ParseUserDate(rawDate, h.nowUTC())
+	dayKey, label, err := helpers.ParseUserDate(rawDate, h.nowLocal())
 	if err != nil {
 		h.editText(s, i, err.Error())
 		return

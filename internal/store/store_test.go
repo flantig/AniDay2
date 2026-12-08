@@ -54,7 +54,7 @@ func TestOpenMigratesLegacyBackfillDB(t *testing.T) {
 	if sub == nil {
 		t.Fatalf("expected migrated guild subscription, got nil")
 	}
-	if !sub.Enabled || !sub.NSFWEnabled || sub.ChannelID != "c1" || sub.LastPostedDate != "" {
+	if !sub.Enabled || !sub.NSFWEnabled || sub.ChannelID != "c1" || sub.PostHour != 6 || sub.LastPostedDate != "" {
 		t.Fatalf("unexpected migrated subscription: %+v", sub)
 	}
 
@@ -113,7 +113,7 @@ func TestSubscriptionInvariants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSubscription after SetAutoChannel: %v", err)
 	}
-	if !sub.Enabled || sub.ChannelID != "chan-1" || sub.PostHourUTC != 6 {
+	if !sub.Enabled || sub.ChannelID != "chan-1" || sub.PostHour != 6 {
 		t.Fatalf("auto settings not applied: %+v", sub)
 	}
 	if !sub.NSFWEnabled {

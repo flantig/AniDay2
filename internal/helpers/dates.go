@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	_ "time/tzdata"
 )
 
 const leapRefYear = "2024"
@@ -28,17 +29,17 @@ var (
 
 // ParseUserDate converts user date input ("", "today", "yesterday", MM-DD, M/D,
 // or month-name forms) into a zero-padded MM-DD day key and "January 02" label.
-// Relative keywords use nowUTC in UTC, and explicit dates validate against leap
-// year 2024 so February 29 is always accepted.
-func ParseUserDate(input string, nowUTC time.Time) (string, string, error) {
+// Relative keywords use refTime's calendar date in its own location (normalizing
+// yesterday via noon UTC to avoid DST shifts); explicit dates validate against
+// leap year 2024 so February 29 is always accepted.
+func ParseUserDate(input string, refTime time.Time) (string, string, error) {
 	trimmed := strings.TrimSpace(input)
-	now := nowUTC.UTC()
 
 	switch strings.ToLower(trimmed) {
 	case "", "today":
-		return formatDateParts(now.Month(), now.Day()), now.Format("January 02"), nil
+		return formatDateParts(refTime.Month(), refTime.Day()), refTime.Format("January 02"), nil
 	case "yesterday":
-		prev := now.AddDate(0, 0, -1)
+		prev := time.Date(refTime.Year(), refTime.Month(), refTime.Day()-1, 12, 0, 0, 0, time.UTC)
 		return formatDateParts(prev.Month(), prev.Day()), prev.Format("January 02"), nil
 	}
 

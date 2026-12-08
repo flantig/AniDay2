@@ -91,7 +91,7 @@ func (h *Handler) applyDetailsModal(
 		return errors.New("Date is required.")
 	}
 
-	dayKey, dayLabel, err := helpers.ParseUserDate(rawDate, h.nowUTC())
+	dayKey, dayLabel, err := helpers.ParseUserDate(rawDate, h.nowLocal())
 	if err != nil {
 		return err
 	}

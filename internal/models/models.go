@@ -46,7 +46,7 @@ type Entry struct {
 type Subscription struct {
 	GuildID        string
 	ChannelID      string
-	PostHourUTC    int
+	PostHour       int
 	Enabled        bool
 	NSFWEnabled    bool
 	LastPostedDate string

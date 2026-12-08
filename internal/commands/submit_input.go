@@ -42,7 +42,7 @@ func (h *Handler) validateSubmitInput(i *discordgo.InteractionCreate) (validated
 		return validatedSubmit{}, "Please provide a calendar date (e.g. MM-DD, Dec 08, or yesterday)."
 	}
 
-	dayKey, dayLabel, err := helpers.ParseUserDate(rawDate, h.nowUTC())
+	dayKey, dayLabel, err := helpers.ParseUserDate(rawDate, h.nowLocal())
 	if err != nil {
 		return validatedSubmit{}, err.Error()
 	}
