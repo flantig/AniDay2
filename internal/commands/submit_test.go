@@ -33,10 +33,14 @@ type recordedDiscordReq struct {
 	Body        []byte
 }
 
+// mockDiscordTransport records every Discord REST request and answers 200 with a
+// canned message body. fail maps a URL path suffix to an HTTP status that is
+// returned instead, with a Discord-style JSON error body.
 type mockDiscordTransport struct {
 	mu       sync.Mutex
 	requests []recordedDiscordReq
 	guilds   map[string]string
+	fail     map[string]int
 }
 
 func (m *mockDiscordTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -58,6 +62,12 @@ func (m *mockDiscordTransport) RoundTrip(req *http.Request) (*http.Response, err
 	})
 	m.mu.Unlock()
 
+	for suffix, status := range m.fail {
+		if strings.HasSuffix(req.URL.Path, suffix) {
+			return jsonResponse(req, status, `{"message":"Missing Access","code":50001}`), nil
+		}
+	}
+
 	respBody := `{"id":"msg-1","channel_id":"rev-ch"}`
 	if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/guilds/") {
 		parts := strings.Split(strings.TrimSuffix(req.URL.Path, "/"), "/")
@@ -69,12 +79,16 @@ func (m *mockDiscordTransport) RoundTrip(req *http.Request) (*http.Response, err
 		respBody = fmt.Sprintf(`{"id":%q,"owner_id":%q}`, guildID, ownerID)
 	}
 
+	return jsonResponse(req, http.StatusOK, respBody), nil
+}
+
+func jsonResponse(req *http.Request, status int, body string) *http.Response {
 	return &http.Response{
-		StatusCode: http.StatusOK,
+		StatusCode: status,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(respBody)),
+		Body:       io.NopCloser(strings.NewReader(body)),
 		Request:    req,
-	}, nil
+	}
 }
 
 func (m *mockDiscordTransport) snapshot() []recordedDiscordReq {
