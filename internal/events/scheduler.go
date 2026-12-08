@@ -28,6 +28,9 @@ type Scheduler struct {
 	Logger       *log.Logger
 }
 
+// NewScheduler constructs a Scheduler wired to a live discordgo session for
+// channel NSFW lookups and message delivery. Uses time.Now by default; tests
+// may initialize Scheduler directly with stubbed FetchChannel, SendMessage, and Now.
 func NewScheduler(
 	db *store.DB,
 	blobs store.BlobStore,
@@ -47,6 +50,9 @@ func NewScheduler(
 	}
 }
 
+// Start executes one immediate tick and then runs every minute until ctx is
+// canceled. Each tick runs under a 45-second timeout (schedulerTickCap) so slow
+// Discord or SQLite operations cannot overlap the next scheduled tick.
 func (s *Scheduler) Start(ctx context.Context) {
 	s.runTick(ctx)
 
@@ -63,6 +69,9 @@ func (s *Scheduler) Start(ctx context.Context) {
 	}
 }
 
+// Tick lists all enabled subscriptions and posts today's first UTC entry for
+// each guild whose PostHourUTC matches the current UTC hour and whose
+// LastPostedDate is not already today. Stops iterating early if ctx is canceled.
 func (s *Scheduler) Tick(ctx context.Context) {
 	nowUTC := s.nowUTC()
 	todayDate := nowUTC.Format("2006-01-02")
@@ -93,6 +102,10 @@ func (s *Scheduler) runTick(parent context.Context) {
 	s.Tick(ctx)
 }
 
+// postForGuild evaluates the live dual NSFW gate (subscription flag plus
+// channel or thread-parent NSFW check), renders page 1 collapsed, and posts it.
+// MarkPostedDate is called only after a successful send so transient failures
+// retry on the next minute's tick within the same UTC hour.
 func (s *Scheduler) postForGuild(
 	ctx context.Context,
 	sub models.Subscription,

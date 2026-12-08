@@ -96,6 +96,10 @@ func main() {
 	wg.Wait()
 }
 
+// loadConfig reads runtime settings from environment variables and validates
+// required fields and ranges (DISCORD_TOKEN required, post hour 0 to 23 UTC).
+// Any leading "Bot " prefix on DISCORD_TOKEN is stripped so main can safely
+// prepend "Bot " once when constructing the discordgo session.
 func loadConfig() (config, error) {
 	token := strings.TrimSpace(os.Getenv("DISCORD_TOKEN"))
 	token = strings.TrimSpace(strings.TrimPrefix(token, "Bot "))

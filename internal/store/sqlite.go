@@ -62,6 +62,10 @@ type DB struct {
 	sql *sql.DB
 }
 
+// Open opens or creates the SQLite database with WAL mode, 10s busy timeout,
+// foreign keys, and NORMAL synchronous pragmas, applies schemaSQL, and runs
+// idempotent migrations. Pins MaxOpenConns(1) to serialize writes and avoid
+// SQLITE_BUSY; passing ":memory:" skips parent directory creation.
 func Open(dbPath string) (*DB, error) {
 	if dbPath == "" {
 		return nil, errors.New("store: empty db path")
@@ -113,7 +117,8 @@ func (db *DB) SQL() *sql.DB {
 }
 
 // migrateGuildSubscriptions adds last_posted_date to databases created by
-// aniday-backfill before AniDay2 added daily-post tracking.
+// aniday-backfill before AniDay2 added daily-post tracking. Safe to run
+// repeatedly on every Open.
 func migrateGuildSubscriptions(sqlDB *sql.DB) error {
 	hasCol, err := tableHasColumn(sqlDB, "guild_subscriptions", "last_posted_date")
 	if err != nil {
@@ -134,6 +139,9 @@ func migrateGuildSubscriptions(sqlDB *sql.DB) error {
 	return nil
 }
 
+// tableHasColumn queries PRAGMA table_info(<table>) to check whether column
+// exists. Callers must only pass trusted static table names because table is
+// interpolated directly into the PRAGMA statement.
 func tableHasColumn(sqlDB *sql.DB, table, column string) (bool, error) {
 	rows, err := sqlDB.Query(`PRAGMA table_info(` + table + `)`)
 	if err != nil {
@@ -163,6 +171,8 @@ func tableHasColumn(sqlDB *sql.DB, table, column string) (bool, error) {
 	return false, rows.Err()
 }
 
+// formatTime encodes t as UTC RFC3339Nano text for SQLite storage, substituting
+// time.Now().UTC() when t is the zero value.
 func formatTime(t time.Time) string {
 	if t.IsZero() {
 		t = time.Now().UTC()
@@ -171,6 +181,8 @@ func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
+// parseTime decodes a UTC RFC3339Nano string from SQLite, returning the zero
+// time.Time on empty or malformed input instead of failing row scans.
 func parseTime(raw string) time.Time {
 	t, err := time.Parse(time.RFC3339Nano, raw)
 	if err != nil {

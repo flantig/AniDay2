@@ -2,6 +2,10 @@ package commands
 
 import "github.com/bwmarrin/discordgo"
 
+// Commands returns the slash-command definitions registered via bulk overwrite
+// on startup. Admin commands set DefaultMemberPermissions and disable DMs in
+// Discord's UI, but handlers still enforce permissions server-side because
+// guild admins can override command permissions per server.
 func Commands() []*discordgo.ApplicationCommand {
 	manageServer := int64(discordgo.PermissionManageServer)
 	administrator := int64(discordgo.PermissionAdministrator)

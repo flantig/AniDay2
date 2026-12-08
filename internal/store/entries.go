@@ -21,6 +21,9 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
+// ListByDayKey returns all entries for dayKey ordered deterministically by id ASC,
+// excluding NSFW rows unless includeNSFW is true. Ordering by id ASC keeps
+// pagination indices stable across button clicks.
 func (db *DB) ListByDayKey(ctx context.Context, dayKey string, includeNSFW bool) ([]models.Entry, error) {
 	rows, err := db.sql.QueryContext(
 		ctx,
@@ -53,6 +56,9 @@ func (db *DB) ListByDayKey(ctx context.Context, dayKey string, includeNSFW bool)
 	return entries, nil
 }
 
+// RandomEntry selects one random entry permitted by includeNSFW via SQLite's
+// ORDER BY RANDOM() LIMIT 1. Returns (nil, nil) instead of sql.ErrNoRows when
+// no matching entries exist.
 func (db *DB) RandomEntry(ctx context.Context, includeNSFW bool) (*models.Entry, error) {
 	row := db.sql.QueryRowContext(
 		ctx,
@@ -75,6 +81,9 @@ func (db *DB) RandomEntry(ctx context.Context, includeNSFW bool) (*models.Entry,
 	return &entry, nil
 }
 
+// EntryIndexInDay finds the 0-based position of entryID and total count within
+// dayKey using the same id ASC ordering and NSFW filter as ListByDayKey.
+// Returns sql.ErrNoRows (with the counted total) if entryID is missing or hidden.
 func (db *DB) EntryIndexInDay(ctx context.Context, entryID int64, dayKey string, includeNSFW bool) (int, int, error) {
 	rows, err := db.sql.QueryContext(
 		ctx,
@@ -115,6 +124,9 @@ func (db *DB) EntryIndexInDay(ctx context.Context, entryID int64, dayKey string,
 	return idx, total, nil
 }
 
+// scanEntry scans a row matching entrySelectCols into a models.Entry, converting
+// SQLite integer flags, RFC3339Nano timestamps, and JSON genres. Column order
+// must stay synchronized with entrySelectCols.
 func scanEntry(s rowScanner) (models.Entry, error) {
 	var (
 		e          models.Entry
@@ -162,6 +174,8 @@ func scanEntry(s rowScanner) (models.Entry, error) {
 	return e, nil
 }
 
+// unmarshalGenres decodes the genres_json column into a slice of strings.
+// Returns nil on empty or malformed JSON so bad metadata never breaks rendering.
 func unmarshalGenres(raw string) []string {
 	if raw == "" {
 		return nil

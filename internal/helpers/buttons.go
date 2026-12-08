@@ -30,8 +30,9 @@ type buttonSpec struct {
 	disabled bool
 }
 
-// BuildActionRow constructs stateless pagination and detail-toggle buttons.
-// Each button uses a distinct action code so custom IDs remain unique even on 1-entry days.
+// BuildActionRow constructs stateless More/Less, Back, and Next buttons for an entry.
+// Each button uses a distinct action code so custom IDs remain unique on 1-entry days;
+// Back and Next always encode expanded=false and clamp target indices within bounds.
 func BuildActionRow(dayKey string, idx, total int, expanded bool) discordgo.ActionsRow {
 	toggleLabel := "More"
 	if expanded {
@@ -77,6 +78,9 @@ func BuildActionRow(dayKey string, idx, total int, expanded bool) discordgo.Acti
 	}
 }
 
+// ParseButtonID decodes a colon-delimited custom ID (aniday:<action>:<MM-DD>:<idx>:<0|1>)
+// into a ButtonState. Rejects unknown prefixes, invalid actions or day keys, negative
+// indices, and non-binary flags; callers must still clamp Index against live DB rows.
 func ParseButtonID(customID string) (ButtonState, bool) {
 	parts := strings.Split(customID, ":")
 	if len(parts) != 5 || parts[0] != buttonPrefix {
@@ -127,6 +131,9 @@ func makeButton(spec buttonSpec) discordgo.Button {
 	}
 }
 
+// encodeButtonID formats button state into Discord's wire custom ID
+// (aniday:<action>:<MM-DD>:<idx>:<0|1>). Callers must supply a validated dayKey
+// and non-negative idx for ParseButtonID to accept the output.
 func encodeButtonID(action, dayKey string, idx int, expanded bool) string {
 	expFlag := 0
 	if expanded {

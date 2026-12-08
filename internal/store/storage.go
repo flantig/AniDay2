@@ -21,6 +21,9 @@ type LocalStore struct {
 	publicBaseURL string
 }
 
+// NewLocalStore creates a LocalStore rooted at <dataDir>/images with an optional
+// publicBaseURL (trailing slashes trimmed). When publicBaseURL is non-empty,
+// UsesPublicURL returns true and callers embed direct URLs instead of uploading files.
 func NewLocalStore(dataDir, publicBaseURL string) *LocalStore {
 	return &LocalStore{
 		imagesDir:     filepath.Join(dataDir, "images"),
@@ -32,6 +35,8 @@ func (s *LocalStore) UsesPublicURL() bool {
 	return s.publicBaseURL != ""
 }
 
+// PublicURL returns <publicBaseURL>/<cleanKey> after normalizing slashes and dot
+// segments via cleanKey. Returns "" when public URL mode is off or key is empty.
 func (s *LocalStore) PublicURL(key string) string {
 	clean := cleanKey(key)
 	if s.publicBaseURL == "" || clean == "" {
@@ -41,6 +46,8 @@ func (s *LocalStore) PublicURL(key string) string {
 	return s.publicBaseURL + "/" + clean
 }
 
+// Read loads blob bytes from <dataDir>/images after checking ctx cancellation
+// and validating key against path traversal via resolvePath.
 func (s *LocalStore) Read(ctx context.Context, key string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -59,6 +66,8 @@ func (s *LocalStore) Read(ctx context.Context, key string) ([]byte, error) {
 	return data, nil
 }
 
+// resolvePath resolves a relative storage key beneath imagesDir while rejecting
+// empty keys, absolute paths, and ".." traversals that escape imagesDir.
 func (s *LocalStore) resolvePath(key string) (string, error) {
 	trimmed := strings.TrimSpace(key)
 	if trimmed == "" {
@@ -91,6 +100,8 @@ func (s *LocalStore) resolvePath(key string) (string, error) {
 	return targetAbs, nil
 }
 
+// cleanKey normalizes backslashes and collapses dot segments with path.Clean
+// against "/" so URL keys cannot traverse above the public base path.
 func cleanKey(key string) string {
 	normalized := strings.ReplaceAll(strings.TrimSpace(key), "\\", "/")
 	clean := path.Clean("/" + normalized)

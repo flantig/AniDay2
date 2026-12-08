@@ -12,8 +12,9 @@ import (
 // ChannelFetcher resolves a Discord channel by ID (cache first, REST fallback).
 type ChannelFetcher func(channelID string) (*discordgo.Channel, error)
 
-// IsNSFWAllowed enforces the dual gate: both guild-level NSFW opt-in AND an
-// age-restricted Discord channel (or thread inside an age-restricted parent).
+// IsNSFWAllowed enforces the dual NSFW gate: guild-level opt-in in SQLite and
+// an age-restricted Discord channel (or thread inside an age-restricted parent).
+// Fails closed (returns false) in DMs, when DB is nil, or on any lookup error.
 func (h *Handler) IsNSFWAllowed(
 	ctx context.Context,
 	fetch ChannelFetcher,
@@ -32,7 +33,9 @@ func (h *Handler) IsNSFWAllowed(
 	return IsChannelNSFW(fetch, channelID)
 }
 
-// IsChannelNSFW checks whether a channel (or a thread's parent channel) is marked NSFW.
+// IsChannelNSFW reports whether channelID is marked NSFW or is a thread whose
+// parent channel is marked NSFW, since Discord threads inherit age-restriction
+// from their parent. Fails closed on nil fetcher, empty ID, or lookup errors.
 func IsChannelNSFW(fetch ChannelFetcher, channelID string) bool {
 	if fetch == nil || channelID == "" {
 		return false
@@ -58,6 +61,9 @@ func IsChannelNSFW(fetch ChannelFetcher, channelID string) bool {
 	return false
 }
 
+// SessionChannelFetcher returns a ChannelFetcher that checks discordgo's state
+// cache before falling back to the REST API. Safe with a nil session, returning
+// (nil, nil) so downstream NSFW checks fail closed.
 func SessionChannelFetcher(s *discordgo.Session) ChannelFetcher {
 	return func(channelID string) (*discordgo.Channel, error) {
 		if s == nil {
@@ -74,6 +80,10 @@ func SessionChannelFetcher(s *discordgo.Session) ChannelFetcher {
 	}
 }
 
+// editPayload updates a deferred interaction response with an entry's embed,
+// action row, and image. In local blob mode, replaceAttachments=true sends an
+// empty Attachments slice so Discord drops the old attachment:// file before
+// uploading the new one; skipped in public URL mode where images are external.
 func (h *Handler) editPayload(
 	s *discordgo.Session,
 	i *discordgo.InteractionCreate,
@@ -115,6 +125,10 @@ func (h *Handler) editText(s *discordgo.Session, i *discordgo.InteractionCreate,
 	}
 }
 
+// editClearedText replaces a deferred component response with plain text while
+// sending explicit empty slices for embeds, components, and attachments.
+// Required when a button click yields no entries because nil slices in
+// WebhookEdit leave existing Discord message elements intact.
 func (h *Handler) editClearedText(s *discordgo.Session, i *discordgo.InteractionCreate, msg string) {
 	emptyEmbeds := []*discordgo.MessageEmbed{}
 	emptyComponents := []discordgo.MessageComponent{}
@@ -132,6 +146,9 @@ func (h *Handler) editClearedText(s *discordgo.Session, i *discordgo.Interaction
 	}
 }
 
+// reply sends an immediate (non-deferred) interaction response with the given
+// message flags. Must not be called after deferResponse, as Discord rejects a
+// second initial response to the same interaction.
 func (h *Handler) reply(
 	s *discordgo.Session,
 	i *discordgo.InteractionCreate,

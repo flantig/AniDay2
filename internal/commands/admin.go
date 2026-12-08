@@ -7,6 +7,9 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+// handleAuto processes /auto on and /auto off synchronously (no defer) because
+// the SQLite update is fast. When disabling an already-inactive server, replies
+// ephemerally instead of broadcasting a redundant public notice.
 func (h *Handler) handleAuto(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	if !HasAutoPermission(i) {
 		h.replyEphemeral(s, i, "You need the Manage Server permission in a server channel to configure `/auto`.")
@@ -55,6 +58,10 @@ func (h *Handler) handleAuto(s *discordgo.Session, i *discordgo.InteractionCreat
 	}
 }
 
+// handleNSFW processes /nsfw on and /nsfw off for guild Administrators or the
+// guild owner, querying lookupGuildOwnerID only when the Administrator bit is
+// absent. Updating NSFW never activates /auto, and enabling it still requires
+// an age-restricted channel when entries are queried.
 func (h *Handler) handleNSFW(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	ownerID := ""
 	if i.GuildID != "" && i.Member != nil && !HasNSFWPermission(i, "") {
@@ -103,6 +110,9 @@ func (h *Handler) handleNSFW(s *discordgo.Session, i *discordgo.InteractionCreat
 	}
 }
 
+// HasAutoPermission reports whether the invoking guild member holds Manage
+// Server or Administrator permissions. Always returns false in DMs or when
+// Member is nil.
 func HasAutoPermission(i *discordgo.InteractionCreate) bool {
 	if i == nil || i.GuildID == "" || i.Member == nil {
 		return false
@@ -112,6 +122,9 @@ func HasAutoPermission(i *discordgo.InteractionCreate) bool {
 	return (i.Member.Permissions & allowed) != 0
 }
 
+// HasNSFWPermission reports whether the invoking guild member holds
+// Administrator or matches guildOwnerID. Pass an empty guildOwnerID for a fast
+// bitmask-only check before looking up the guild owner.
 func HasNSFWPermission(i *discordgo.InteractionCreate, guildOwnerID string) bool {
 	if i == nil || i.GuildID == "" || i.Member == nil {
 		return false
@@ -128,6 +141,9 @@ func HasNSFWPermission(i *discordgo.InteractionCreate, guildOwnerID string) bool
 	return false
 }
 
+// lookupGuildOwnerID resolves a guild's owner ID from the discordgo state
+// cache first and falls back to the REST API on a cache miss. Returns an empty
+// string on any error so callers fail closed on permission checks.
 func lookupGuildOwnerID(s *discordgo.Session, guildID string) string {
 	if s == nil || guildID == "" {
 		return ""

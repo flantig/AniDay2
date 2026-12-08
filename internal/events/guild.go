@@ -11,6 +11,9 @@ import (
 
 const guildDeleteTimeout = 5 * time.Second
 
+// NewGuildDeleteHandler returns a discordgo GuildDelete callback that deletes a
+// guild's subscription row when the bot is removed from a server. Events with
+// Unavailable=true are ignored so transient Discord outages never wipe settings.
 func NewGuildDeleteHandler(db *store.DB, logger *log.Logger) func(*discordgo.Session, *discordgo.GuildDelete) {
 	return func(_ *discordgo.Session, g *discordgo.GuildDelete) {
 		if g == nil || g.Guild == nil || g.Unavailable || g.ID == "" {

@@ -21,6 +21,9 @@ type Handler struct {
 	Logger      *log.Logger
 }
 
+// HandleCommand routes an ApplicationCommand interaction to its handler by
+// command name. The /yesterday command reuses handleDaily with the "yesterday"
+// date keyword.
 func (h *Handler) HandleCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	switch i.ApplicationCommandData().Name {
 	case "daily":
@@ -36,6 +39,10 @@ func (h *Handler) HandleCommand(s *discordgo.Session, i *discordgo.InteractionCr
 	}
 }
 
+// HandleButton processes stateless pagination and More/Less toggles by
+// deferring an in-place message update, re-checking live dual-gate NSFW state,
+// and requerying the day's entries. Out-of-range indices are clamped, empty
+// results clear stale embeds/buttons/attachments, and local images are replaced.
 func (h *Handler) HandleButton(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	state, ok := helpers.ParseButtonID(i.MessageComponentData().CustomID)
 	if !ok {
@@ -75,6 +82,10 @@ func (h *Handler) HandleButton(s *discordgo.Session, i *discordgo.InteractionCre
 	h.editPayload(s, i, payload, true)
 }
 
+// handleDaily defers a public reply before parsing rawDate in UTC and querying
+// SQLite so image loading cannot hit Discord's 3-second interaction deadline.
+// Always starts on page 1 collapsed (expanded=false) without clearing prior
+// attachments because the deferred response has none yet.
 func (h *Handler) handleDaily(s *discordgo.Session, i *discordgo.InteractionCreate, rawDate string) {
 	if err := deferResponse(s, i, discordgo.InteractionResponseDeferredChannelMessageWithSource); err != nil {
 		h.logf("daily defer failed: %v", err)
@@ -113,6 +124,10 @@ func (h *Handler) handleDaily(s *discordgo.Session, i *discordgo.InteractionCrea
 	h.editPayload(s, i, payload, false)
 }
 
+// handleRandom defers a public reply, selects a random entry permitted in the
+// current channel, and resolves its day position via EntryIndexInDay so
+// pagination buttons work on the result. Falls back to page 1/1 if the index
+// lookup fails or returns zero entries.
 func (h *Handler) handleRandom(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	if err := deferResponse(s, i, discordgo.InteractionResponseDeferredChannelMessageWithSource); err != nil {
 		h.logf("random defer failed: %v", err)

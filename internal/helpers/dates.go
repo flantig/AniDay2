@@ -26,8 +26,10 @@ var (
 	}
 )
 
-// ParseUserDate converts user date input into an MM-DD day key and readable label.
-// Dates are validated against leap year 2024 so February 29 is always accepted.
+// ParseUserDate converts user date input ("", "today", "yesterday", MM-DD, M/D,
+// or month-name forms) into a zero-padded MM-DD day key and "January 02" label.
+// Relative keywords use nowUTC in UTC, and explicit dates validate against leap
+// year 2024 so February 29 is always accepted.
 func ParseUserDate(input string, nowUTC time.Time) (string, string, error) {
 	trimmed := strings.TrimSpace(input)
 	now := nowUTC.UTC()
@@ -51,6 +53,8 @@ func ParseUserDate(input string, nowUTC time.Time) (string, string, error) {
 	return "", "", fmt.Errorf("invalid date %q: use MM-DD, Dec 08, or yesterday", input)
 }
 
+// FormatDayLabel formats an MM-DD day key as "January 02" using leap year 2024
+// so 02-29 formats cleanly. Returns dayKey unchanged if parsing fails.
 func FormatDayLabel(dayKey string) string {
 	parsed, err := time.Parse("2006-01-02", leapRefYear+"-"+strings.TrimSpace(dayKey))
 	if err != nil {
@@ -60,6 +64,8 @@ func FormatDayLabel(dayKey string) string {
 	return parsed.Format("January 02")
 }
 
+// IsValidDayKey strictly validates a 5-character MM-DD key against leap year 2024.
+// Accepts 02-29 and rejects non-padded forms like "2-9" or impossible dates like "02-30".
 func IsValidDayKey(dayKey string) bool {
 	if len(dayKey) != 5 || dayKey[2] != '-' {
 		return false
@@ -69,6 +75,8 @@ func IsValidDayKey(dayKey string) bool {
 	return err == nil
 }
 
+// parseNumericDate parses M-D and M/D inputs by prepending leap year 2024 with
+// the matching separator. Rejects inputs containing a year or invalid calendar dates.
 func parseNumericDate(raw string) (time.Time, bool) {
 	for _, layout := range numericDateLayouts {
 		sep := "-"
@@ -84,6 +92,9 @@ func parseNumericDate(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// parseNamedDate replaces commas and periods with spaces, strips English ordinal
+// suffixes (1st, 2nd, 3rd, 4th), collapses whitespace, and parses month-name/day
+// layouts against leap year 2024.
 func parseNamedDate(raw string) (time.Time, bool) {
 	cleaned := strings.NewReplacer(",", " ", ".", " ").Replace(raw)
 	cleaned = ordinalSuffixRe.ReplaceAllString(cleaned, "$1")

@@ -14,6 +14,9 @@ const subscriptionSelectCols = `
 	guild_id, channel_id, post_hour_utc, enabled, nsfw_enabled, last_posted_date, updated_at
 `
 
+// SetAutoChannel upserts guildID to enable automatic daily posts in channelID
+// at postHourUTC. On conflict, updates channel_id, post_hour_utc, enabled=1,
+// and updated_at while preserving existing nsfw_enabled and last_posted_date.
 func (db *DB) SetAutoChannel(ctx context.Context, guildID, channelID string, postHourUTC int) error {
 	now := formatTime(time.Now().UTC())
 
@@ -39,6 +42,9 @@ func (db *DB) SetAutoChannel(ctx context.Context, guildID, channelID string, pos
 	return nil
 }
 
+// DisableAuto sets enabled=0 for guildID while preserving nsfw_enabled and other
+// columns. Returns (true, nil) only if an active subscription transitioned from
+// enabled to disabled, letting callers distinguish idempotent /auto off calls.
 func (db *DB) DisableAuto(ctx context.Context, guildID string) (bool, error) {
 	now := formatTime(time.Now().UTC())
 
@@ -62,6 +68,9 @@ func (db *DB) DisableAuto(ctx context.Context, guildID string) (bool, error) {
 	return affected > 0, nil
 }
 
+// SetNSFWEnabled upserts a guild's nsfw_enabled flag. When inserting a new row,
+// writes enabled=0 and an empty channel_id so enabling NSFW never activates
+// /auto; on conflict, updates only nsfw_enabled and updated_at.
 func (db *DB) SetNSFWEnabled(ctx context.Context, guildID string, enabled bool) error {
 	now := formatTime(time.Now().UTC())
 
@@ -84,6 +93,8 @@ func (db *DB) SetNSFWEnabled(ctx context.Context, guildID string, enabled bool) 
 	return nil
 }
 
+// GetSubscription fetches the subscription row for guildID. Returns (nil, nil)
+// rather than sql.ErrNoRows when the guild has no stored configuration.
 func (db *DB) GetSubscription(ctx context.Context, guildID string) (*models.Subscription, error) {
 	row := db.sql.QueryRowContext(
 		ctx,
@@ -104,6 +115,9 @@ func (db *DB) GetSubscription(ctx context.Context, guildID string) (*models.Subs
 	return &sub, nil
 }
 
+// ListEnabledSubscriptions returns all rows with enabled=1 and a non-empty
+// channel_id ordered by guild_id ASC. Excludes guilds that only configured
+// /nsfw without enabling /auto.
 func (db *DB) ListEnabledSubscriptions(ctx context.Context) ([]models.Subscription, error) {
 	rows, err := db.sql.QueryContext(
 		ctx,
@@ -134,6 +148,8 @@ func (db *DB) ListEnabledSubscriptions(ctx context.Context) ([]models.Subscripti
 	return subs, nil
 }
 
+// MarkPostedDate stores utcDate (YYYY-MM-DD) in last_posted_date for guildID so
+// the scheduler skips duplicate posts for the rest of the same UTC hour.
 func (db *DB) MarkPostedDate(ctx context.Context, guildID, utcDate string) error {
 	now := formatTime(time.Now().UTC())
 
@@ -153,6 +169,9 @@ func (db *DB) MarkPostedDate(ctx context.Context, guildID, utcDate string) error
 	return nil
 }
 
+// DeleteGuild permanently deletes a guild's subscription row (both auto-post
+// and NSFW settings). Call only on permanent bot removal, never on transient
+// Discord Unavailable outages.
 func (db *DB) DeleteGuild(ctx context.Context, guildID string) error {
 	_, err := db.sql.ExecContext(
 		ctx,
@@ -166,6 +185,9 @@ func (db *DB) DeleteGuild(ctx context.Context, guildID string) error {
 	return nil
 }
 
+// scanSubscription scans a row matching subscriptionSelectCols into a
+// models.Subscription, converting integer booleans and RFC3339Nano timestamps.
+// Column order must stay synchronized with subscriptionSelectCols.
 func scanSubscription(s rowScanner) (models.Subscription, error) {
 	var (
 		sub       models.Subscription

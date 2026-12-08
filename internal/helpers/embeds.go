@@ -35,6 +35,8 @@ type EntryPayload struct {
 
 // BuildEntryPayload renders an AniDay entry into a Discord embed, optional local
 // attachment, and stateless action row shared by commands, buttons, and scheduler.
+// Expects a 0-based idx within total; when expanded is true, adds spoiler-wrapped
+// Synopsis and Info fields alongside the image populated by attachImage.
 func BuildEntryPayload(
 	ctx context.Context,
 	blobs store.BlobStore,
@@ -89,6 +91,10 @@ func BuildEntryPayload(
 	}, nil
 }
 
+// attachImage sets embed.Image from blobs either as a direct public URL (when
+// UsesPublicURL is true, returning a nil File) or by reading local bytes and
+// referencing attachment://<basename>. Returns (nil, nil) if blobs is nil or
+// storageKey is blank.
 func attachImage(
 	ctx context.Context,
 	blobs store.BlobStore,
@@ -120,6 +126,10 @@ func attachImage(
 	}, nil
 }
 
+// formatSynopsis converts HTML breaks to newlines, strips remaining tags,
+// unescapes entities, neutralizes embedded "||" sequences so Discord spoiler
+// tags cannot close early, truncates safely to maxSynopsisRunes (1016 runes so
+// the wrapped value stays within Discord's 1024-char field limit), and wraps in ||...||.
 func formatSynopsis(raw string) string {
 	clean := htmlBreakRe.ReplaceAllString(raw, "\n")
 	clean = htmlTagRe.ReplaceAllString(clean, "")
@@ -142,6 +152,9 @@ func formatSynopsis(raw string) string {
 	return "||" + clean + "||"
 }
 
+// formatInfo builds the expanded embed's Info field from genres, score, length,
+// and source links. For MANGA entries with chapters, prefers Chapters over
+// Episodes; otherwise prefers positive Episodes before falling back to Chapters.
 func formatInfo(entry models.Entry) string {
 	var lines []string
 
@@ -173,6 +186,9 @@ func formatInfo(entry models.Entry) string {
 	return strings.Join(lines, "\n")
 }
 
+// formatLinks joins non-empty AniList and Reddit markdown links with " | ",
+// crediting SourceAuthor on the Reddit link when present and resolving relative
+// permalinks against redditBaseURL.
 func formatLinks(entry models.Entry) string {
 	var parts []string
 
@@ -204,6 +220,9 @@ func resolveRedditURL(permalink string) string {
 	return trimmed
 }
 
+// truncateRunes truncates s to at most max UTF-8 runes without splitting
+// multi-byte characters, appending "..." when max > 3 and truncation occurs.
+// Callers must pass max >= 0.
 func truncateRunes(s string, max int) string {
 	if utf8.RuneCountInString(s) <= max {
 		return s
