@@ -14,10 +14,9 @@ import (
 	"math/bits"
 	"strconv"
 
+	"github.com/flantig/AniDay2/submitapi"
 	_ "golang.org/x/image/webp"
 )
-
-const MaxImagePixels int64 = 40_000_000
 
 type ImageInfo struct {
 	SHA256      string
@@ -28,13 +27,18 @@ type ImageInfo struct {
 	ContentType string
 }
 
-// AnalyzeImage checks image dimensions against MaxImagePixels (40M) before full
-// decode to guard against decompression bombs, then computes raw-byte SHA-256
-// and a 9x8 area-averaged dHash. PHashHex is stored as 16 lowercase hex chars
-// to stay bit-compatible with aniday-backfill and avoid SQLite int64 overflow.
+// AnalyzeImage rejects animated WebP with ErrAnimatedWebP, then checks the
+// header dimensions against submitapi.MaxImagePixels (40M) and MaxImageSide
+// before a full decode to guard against decompression bombs. It decodes the
+// first frame only (GIF and APNG included) and computes raw-byte SHA-256 and a
+// 9x8 area-averaged dHash. PHashHex is stored as 16 lowercase hex chars to
+// stay bit-compatible with aniday-backfill and avoid SQLite int64 overflow.
 func AnalyzeImage(data []byte) (ImageInfo, error) {
 	if len(data) == 0 {
 		return ImageInfo{}, errors.New("media: empty image data")
+	}
+	if isAnimatedWebP(data) {
+		return ImageInfo{}, ErrAnimatedWebP
 	}
 
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
@@ -45,8 +49,11 @@ func AnalyzeImage(data []byte) (ImageInfo, error) {
 	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return ImageInfo{}, fmt.Errorf("media: invalid dimensions %dx%d", cfg.Width, cfg.Height)
 	}
-	if int64(cfg.Width)*int64(cfg.Height) > MaxImagePixels {
+	if int64(cfg.Width)*int64(cfg.Height) > submitapi.MaxImagePixels {
 		return ImageInfo{}, fmt.Errorf("media: image %dx%d exceeds pixel limit", cfg.Width, cfg.Height)
+	}
+	if cfg.Width > submitapi.MaxImageSide || cfg.Height > submitapi.MaxImageSide {
+		return ImageInfo{}, fmt.Errorf("media: image %dx%d exceeds side limit", cfg.Width, cfg.Height)
 	}
 
 	ext, contentType, ok := formatMeta(format)
