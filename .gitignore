@@ -1,11 +1,12 @@
-# Project exclude paths
-/node_modules/
-/test/index.js
-/test/index.js.map
-config.json
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.pid
+/aniday
 .env
 .env.*
+!.env.example
+config.json
 .idea/
-/build/
-/src/build/
-

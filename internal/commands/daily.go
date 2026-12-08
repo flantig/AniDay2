@@ -1,0 +1,162 @@
+package commands
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+	"github.com/flantig/AniDay2/internal/helpers"
+	"github.com/flantig/AniDay2/internal/store"
+)
+
+const interactionTimeout = 10 * time.Second
+
+type Handler struct {
+	DB          *store.DB
+	Blobs       store.BlobStore
+	PostHourUTC int
+	Now         func() time.Time
+	Logger      *log.Logger
+}
+
+func (h *Handler) HandleCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	switch i.ApplicationCommandData().Name {
+	case "daily":
+		h.handleDaily(s, i, optionString(i, "date"))
+	case "yesterday":
+		h.handleDaily(s, i, "yesterday")
+	case "random":
+		h.handleRandom(s, i)
+	case "auto":
+		h.handleAuto(s, i)
+	case "nsfw":
+		h.handleNSFW(s, i)
+	}
+}
+
+func (h *Handler) HandleButton(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	state, ok := helpers.ParseButtonID(i.MessageComponentData().CustomID)
+	if !ok {
+		return
+	}
+
+	if err := deferResponse(s, i, discordgo.InteractionResponseDeferredMessageUpdate); err != nil {
+		h.logf("button defer failed: %v", err)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), interactionTimeout)
+	defer cancel()
+
+	allowNSFW := h.IsNSFWAllowed(ctx, SessionChannelFetcher(s), i.GuildID, i.ChannelID)
+	entries, err := h.DB.ListByDayKey(ctx, state.DayKey, allowNSFW)
+	if err != nil {
+		h.logf("button query failed: %v", err)
+		h.editText(s, i, "Failed to load entries. Please try again.")
+		return
+	}
+
+	if len(entries) == 0 {
+		label := helpers.FormatDayLabel(state.DayKey)
+		h.editClearedText(s, i, fmt.Sprintf("No entries are available for %s in this channel.", label))
+		return
+	}
+
+	idx := clampIndex(state.Index, len(entries))
+	payload, err := helpers.BuildEntryPayload(ctx, h.Blobs, entries[idx], idx, len(entries), state.Expanded)
+	if err != nil {
+		h.logf("button build payload failed: %v", err)
+		h.editText(s, i, "Failed to load entry image.")
+		return
+	}
+
+	h.editPayload(s, i, payload, true)
+}
+
+func (h *Handler) handleDaily(s *discordgo.Session, i *discordgo.InteractionCreate, rawDate string) {
+	if err := deferResponse(s, i, discordgo.InteractionResponseDeferredChannelMessageWithSource); err != nil {
+		h.logf("daily defer failed: %v", err)
+		return
+	}
+
+	dayKey, label, err := helpers.ParseUserDate(rawDate, h.nowUTC())
+	if err != nil {
+		h.editText(s, i, err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), interactionTimeout)
+	defer cancel()
+
+	allowNSFW := h.IsNSFWAllowed(ctx, SessionChannelFetcher(s), i.GuildID, i.ChannelID)
+	entries, err := h.DB.ListByDayKey(ctx, dayKey, allowNSFW)
+	if err != nil {
+		h.logf("daily query failed: %v", err)
+		h.editText(s, i, "Failed to load entries. Please try again.")
+		return
+	}
+
+	if len(entries) == 0 {
+		h.editText(s, i, fmt.Sprintf("No AniDay entries found for %s.", label))
+		return
+	}
+
+	payload, err := helpers.BuildEntryPayload(ctx, h.Blobs, entries[0], 0, len(entries), false)
+	if err != nil {
+		h.logf("daily build payload failed: %v", err)
+		h.editText(s, i, "Failed to load entry image.")
+		return
+	}
+
+	h.editPayload(s, i, payload, false)
+}
+
+func (h *Handler) handleRandom(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if err := deferResponse(s, i, discordgo.InteractionResponseDeferredChannelMessageWithSource); err != nil {
+		h.logf("random defer failed: %v", err)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), interactionTimeout)
+	defer cancel()
+
+	allowNSFW := h.IsNSFWAllowed(ctx, SessionChannelFetcher(s), i.GuildID, i.ChannelID)
+	entry, err := h.DB.RandomEntry(ctx, allowNSFW)
+	if err != nil {
+		h.logf("random query failed: %v", err)
+		h.editText(s, i, "Failed to load a random entry. Please try again.")
+		return
+	}
+
+	if entry == nil {
+		h.editText(s, i, "No AniDay entries found in the archive.")
+		return
+	}
+
+	idx, total, err := h.DB.EntryIndexInDay(ctx, entry.ID, entry.DayKey, allowNSFW)
+	if err != nil || total <= 0 {
+		idx, total = 0, 1
+	}
+
+	payload, err := helpers.BuildEntryPayload(ctx, h.Blobs, *entry, idx, total, false)
+	if err != nil {
+		h.logf("random build payload failed: %v", err)
+		h.editText(s, i, "Failed to load entry image.")
+		return
+	}
+
+	h.editPayload(s, i, payload, false)
+}
+
+func clampIndex(idx, total int) int {
+	if idx < 0 {
+		return 0
+	}
+	if idx >= total {
+		return total - 1
+	}
+
+	return idx
+}
