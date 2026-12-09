@@ -23,8 +23,7 @@ type EntryPayload struct {
 
 // BuildEntryPayload renders an AniDay entry into a Discord embed, optional local
 // attachment, and stateless action row shared by commands, buttons, and scheduler.
-// Expects a 0-based idx within total; when expanded is true, adds spoiler-wrapped
-// Synopsis and Info fields alongside the image populated by attachImage.
+// Omits empty Synopsis fields on GAME/OTHER entries while preserving curated text.
 func BuildEntryPayload(
 	ctx context.Context,
 	blobs store.BlobStore,
@@ -39,6 +38,9 @@ func BuildEntryPayload(
 	}
 
 	footerText := fmt.Sprintf("Page %d/%d", idx+1, total)
+	if typeLabel := formatMediaTypeLabel(entry.MediaType); typeLabel != "" {
+		footerText += " | " + typeLabel
+	}
 	if entry.IsNSFW {
 		footerText += " | NSFW"
 	}
@@ -58,16 +60,16 @@ func BuildEntryPayload(
 	}
 
 	if expanded {
-		embed.Fields = []*discordgo.MessageEmbedField{
-			{
+		if !isNonAniListType(entry.MediaType) || strings.TrimSpace(entry.Description) != "" {
+			embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
 				Name:  "Synopsis",
 				Value: formatSynopsis(entry.Description),
-			},
-			{
-				Name:  "Info",
-				Value: formatInfo(entry),
-			},
+			})
 		}
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:  "Info",
+			Value: formatInfo(entry),
+		})
 	}
 
 	return EntryPayload{

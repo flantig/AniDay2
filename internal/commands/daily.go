@@ -3,56 +3,10 @@ package commands
 import (
 	"context"
 	"fmt"
-	"log"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/flantig/AniDay2/internal/helpers"
-	"github.com/flantig/AniDay2/internal/models"
-	"github.com/flantig/AniDay2/internal/store"
 )
-
-const interactionTimeout = 10 * time.Second
-
-// AniListClient defines the AniList lookup methods used by /submit and review modals.
-type AniListClient interface {
-	LookupByID(ctx context.Context, id int) (*models.AniListMedia, error)
-	LookupByTitle(ctx context.Context, title, mediaType string) (*models.AniListMedia, error)
-}
-
-type Handler struct {
-	DB              *store.DB
-	Blobs           store.BlobStore
-	AniList         AniListClient
-	SubmitLimiter   *RateLimiter
-	ReviewChannelID string
-	OwnerUserID     string
-	Location        *time.Location
-	PostHour        int
-	PostDelay       time.Duration
-	Now             func() time.Time
-	Logger          *log.Logger
-}
-
-// HandleCommand routes an ApplicationCommand interaction to its handler by
-// command name. The /yesterday command reuses handleDaily with the "yesterday"
-// date keyword.
-func (h *Handler) HandleCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	switch i.ApplicationCommandData().Name {
-	case "daily":
-		h.handleDaily(s, i, optionString(i, "date"))
-	case "yesterday":
-		h.handleDaily(s, i, "yesterday")
-	case "random":
-		h.handleRandom(s, i)
-	case "auto":
-		h.handleAuto(s, i)
-	case "nsfw":
-		h.handleNSFW(s, i)
-	case "submit":
-		h.handleSubmit(s, i)
-	}
-}
 
 // HandleButton processes stateless pagination and More/Less toggles by
 // deferring an in-place message update, re-checking live dual-gate NSFW state,
@@ -73,7 +27,9 @@ func (h *Handler) HandleButton(s *discordgo.Session, i *discordgo.InteractionCre
 	defer cancel()
 
 	allowNSFW := h.IsNSFWAllowed(ctx, SessionChannelFetcher(s), i.GuildID, i.ChannelID)
-	entries, err := h.DB.ListByDayKey(ctx, state.DayKey, allowNSFW)
+	// Yearless button custom_ids evaluate weekday recurrence against the current
+	// local year; clampIndex safely bounds any cross-year entry count difference.
+	entries, err := h.DB.ListByDayKey(ctx, state.DayKey, h.nowLocal().Year(), allowNSFW)
 	if err != nil {
 		h.logf("button query failed: %v", err)
 		h.editText(s, i, "Failed to load entries. Please try again.")
@@ -99,15 +55,14 @@ func (h *Handler) HandleButton(s *discordgo.Session, i *discordgo.InteractionCre
 
 // handleDaily defers a public reply before parsing rawDate in the configured
 // timezone and querying SQLite so image loading cannot hit Discord's 3-second
-// interaction deadline. Always starts on page 1 collapsed (expanded=false)
-// without clearing prior attachments because the deferred response has none yet.
+// interaction deadline. Always starts on page 1 collapsed (expanded=false).
 func (h *Handler) handleDaily(s *discordgo.Session, i *discordgo.InteractionCreate, rawDate string) {
 	if err := deferResponse(s, i, discordgo.InteractionResponseDeferredChannelMessageWithSource); err != nil {
 		h.logf("daily defer failed: %v", err)
 		return
 	}
 
-	dayKey, label, err := helpers.ParseUserDate(rawDate, h.nowLocal())
+	dayKey, year, err := helpers.ParseUserDate(rawDate, h.nowLocal())
 	if err != nil {
 		h.editText(s, i, err.Error())
 		return
@@ -117,7 +72,7 @@ func (h *Handler) handleDaily(s *discordgo.Session, i *discordgo.InteractionCrea
 	defer cancel()
 
 	allowNSFW := h.IsNSFWAllowed(ctx, SessionChannelFetcher(s), i.GuildID, i.ChannelID)
-	entries, err := h.DB.ListByDayKey(ctx, dayKey, allowNSFW)
+	entries, err := h.DB.ListByDayKey(ctx, dayKey, year, allowNSFW)
 	if err != nil {
 		h.logf("daily query failed: %v", err)
 		h.editText(s, i, "Failed to load entries. Please try again.")
@@ -125,7 +80,7 @@ func (h *Handler) handleDaily(s *discordgo.Session, i *discordgo.InteractionCrea
 	}
 
 	if len(entries) == 0 {
-		h.editText(s, i, fmt.Sprintf("No AniDay entries found for %s.", label))
+		h.editText(s, i, fmt.Sprintf("No AniDay entries found for %s.", helpers.FormatDayLabel(dayKey)))
 		return
 	}
 
@@ -140,9 +95,8 @@ func (h *Handler) handleDaily(s *discordgo.Session, i *discordgo.InteractionCrea
 }
 
 // handleRandom defers a public reply, selects a random entry permitted in the
-// current channel, and resolves its day position via EntryIndexInDay so
-// pagination buttons work on the result. Falls back to page 1/1 if the index
-// lookup fails or returns zero entries.
+// current channel, resolves weekday-recurring rows to a concrete MM-DD date,
+// and computes its day index via EntryIndexInDay so pagination buttons work.
 func (h *Handler) handleRandom(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	if err := deferResponse(s, i, discordgo.InteractionResponseDeferredChannelMessageWithSource); err != nil {
 		h.logf("random defer failed: %v", err)
@@ -159,13 +113,19 @@ func (h *Handler) handleRandom(s *discordgo.Session, i *discordgo.InteractionCre
 		h.editText(s, i, "Failed to load a random entry. Please try again.")
 		return
 	}
-
 	if entry == nil {
 		h.editText(s, i, "No AniDay entries found in the archive.")
 		return
 	}
 
-	idx, total, err := h.DB.EntryIndexInDay(ctx, entry.ID, entry.DayKey, allowNSFW)
+	queryYear := h.nowLocal().Year()
+	if entry.Weekday != nil {
+		if rk, rm, ry, ok := helpers.ResolveRecurringDayKey(entry.Month, entry.Day, *entry.Weekday, queryYear); ok {
+			entry.DayKey, entry.Month, queryYear = rk, rm, ry
+		}
+	}
+
+	idx, total, err := h.DB.EntryIndexInDay(ctx, entry.ID, entry.DayKey, queryYear, allowNSFW)
 	if err != nil || total <= 0 {
 		idx, total = 0, 1
 	}
@@ -178,15 +138,4 @@ func (h *Handler) handleRandom(s *discordgo.Session, i *discordgo.InteractionCre
 	}
 
 	h.editPayload(s, i, payload, false)
-}
-
-func clampIndex(idx, total int) int {
-	if idx < 0 {
-		return 0
-	}
-	if idx >= total {
-		return total - 1
-	}
-
-	return idx
 }

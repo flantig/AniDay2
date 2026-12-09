@@ -3,7 +3,6 @@ package commands
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"path"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/flantig/AniDay2/internal/helpers"
 	"github.com/flantig/AniDay2/internal/media"
 	"github.com/flantig/AniDay2/internal/models"
-	"github.com/flantig/AniDay2/internal/store"
 )
 
 const (
@@ -22,10 +20,10 @@ const (
 	submitTimeout             = 45 * time.Second
 )
 
-// handleSubmit processes /submit: enforces cheap validation and per-user rate
-// limits via validateSubmitInput before deferring ephemerally, downloading and
-// hashing the image, deduplicating against entries and pending rows, enriching
-// via AniList, staging bytes, and posting a moderation card to ReviewChannelID.
+// handleSubmit processes /submit: validates input and rate limits before
+// deferring ephemerally, downloading and hashing the image, deduplicating
+// against fixed/recurring entries and pending rows, optionally enriching via
+// AniList (skipped for GAME/OTHER), staging bytes, and posting a review card.
 func (h *Handler) handleSubmit(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	req, rejectMsg := h.validateSubmitInput(i)
 	if rejectMsg != "" {
@@ -87,7 +85,7 @@ func (h *Handler) handleSubmit(s *discordgo.Session, i *discordgo.InteractionCre
 		MediaType:     req.mediaType,
 	}
 
-	if req.title != "" && h.AniList != nil {
+	if req.title != "" && h.AniList != nil && !isNonAniListMediaType(req.mediaType) {
 		if found, err := h.lookupAniListByTitle(ctx, req.title, req.mediaType); err != nil {
 			h.logf("submit anilist lookup failed for %q: %v", req.title, err)
 		} else if found != nil {
@@ -135,52 +133,5 @@ func (h *Handler) handleSubmit(s *discordgo.Session, i *discordgo.InteractionCre
 		s,
 		i,
 		fmt.Sprintf("Thanks! Your submission (#%d) for %s has been queued for moderator review.", sub.ID, req.dayLabel),
-	)
-}
-
-// isDuplicateForDay checks both live entries (including NSFW via allowNSFW=true)
-// and pending submissions for dayKey against exact SHA-256 or dHash proximity.
-func (h *Handler) isDuplicateForDay(ctx context.Context, dayKey, sha, phash string) (bool, error) {
-	entries, err := h.DB.ListByDayKey(ctx, dayKey, true)
-	if err != nil {
-		return false, err
-	}
-	if hasDuplicateInEntries(sha, phash, entries) {
-		return true, nil
-	}
-
-	pending, err := h.DB.ListPendingByDayKey(ctx, dayKey)
-	if err != nil {
-		return false, err
-	}
-
-	return hasDuplicateInPending(sha, phash, pending, 0), nil
-}
-
-// handleCreateSubmissionError translates pending queue cap and duplicate errors
-// into user-facing deferred replies and logs unexpected SQLite failures.
-func (h *Handler) handleCreateSubmissionError(
-	s *discordgo.Session,
-	i *discordgo.InteractionCreate,
-	err error,
-	dayLabel string,
-) {
-	switch {
-	case errors.Is(err, store.ErrPendingQueueFull):
-		h.editText(s, i, "The moderation queue is currently full (100 pending submissions). Please try again later.")
-	case errors.Is(err, store.ErrUserPendingLimit):
-		h.editText(s, i, "You already have 5 submissions awaiting review. Please wait for them to be reviewed first.")
-	case errors.Is(err, store.ErrDuplicatePending):
-		h.editText(s, i, duplicateSubmissionReply(dayLabel))
-	default:
-		h.logf("submit create row failed: %v", err)
-		h.editText(s, i, "Failed to save your submission. Please try again.")
-	}
-}
-
-func duplicateSubmissionReply(dayLabel string) string {
-	return fmt.Sprintf(
-		"Thanks for the submission! We really appreciate it, though this image already exists for %s.",
-		dayLabel,
 	)
 }

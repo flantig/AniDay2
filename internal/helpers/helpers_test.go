@@ -150,10 +150,10 @@ func TestParseUserDate(t *testing.T) {
 	)
 
 	for _, tc := range tests {
-		key, label, err := helpers.ParseUserDate(tc.input, tc.refTime)
+		key, year, err := helpers.ParseUserDate(tc.input, tc.refTime)
 		if tc.wantErr {
 			if err == nil {
-				t.Errorf("ParseUserDate(%q): expected error, got (%q, %q)", tc.input, key, label)
+				t.Errorf("ParseUserDate(%q): expected error, got (%q, %d)", tc.input, key, year)
 			}
 			continue
 		}
@@ -162,8 +162,9 @@ func TestParseUserDate(t *testing.T) {
 			t.Errorf("ParseUserDate(%q): unexpected error: %v", tc.input, err)
 			continue
 		}
-		if key != tc.wantKey || label != tc.wantLabel {
-			t.Errorf("ParseUserDate(%q) = (%q, %q), want (%q, %q)", tc.input, key, label, tc.wantKey, tc.wantLabel)
+		label := helpers.FormatDayLabel(key)
+		if key != tc.wantKey || label != tc.wantLabel || year != tc.refTime.Year() {
+			t.Errorf("ParseUserDate(%q) = (%q, %d) label=%q, want (%q, %d) label=%q", tc.input, key, year, label, tc.wantKey, tc.refTime.Year(), tc.wantLabel)
 		}
 	}
 }

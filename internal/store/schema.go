@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS entries (
 	month INTEGER NOT NULL,
 	day INTEGER NOT NULL,
 	day_key TEXT NOT NULL,
+	weekday INTEGER,
 	gallery_index INTEGER NOT NULL DEFAULT 0,
 	storage_key TEXT NOT NULL,
 	sha256 TEXT NOT NULL,
@@ -105,8 +106,10 @@ CREATE TABLE IF NOT EXISTS r2_monthly_ops (
 );
 `
 
-// applySchema executes the idempotent DDL and runs incremental migrations for
-// databases originally created by aniday-backfill. Safe to invoke on every Open.
+// applySchema executes base table DDL and runs idempotent column/index
+// migrations so pre-existing databases upgrade cleanly on Open.
+// Gotcha: partial indexes referencing migrated columns run inside their
+// migration helper so CREATE TABLE IF NOT EXISTS on older DBs never fails early.
 func applySchema(sqlDB *sql.DB) error {
 	if _, err := sqlDB.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("store: apply schema: %w", err)
@@ -116,60 +119,9 @@ func applySchema(sqlDB *sql.DB) error {
 		return err
 	}
 
-	return nil
-}
-
-// migrateGuildSubscriptions adds last_posted_date to databases created by
-// aniday-backfill before AniDay2 added daily-post tracking. Safe to run
-// repeatedly on every Open.
-func migrateGuildSubscriptions(sqlDB *sql.DB) error {
-	hasCol, err := tableHasColumn(sqlDB, "guild_subscriptions", "last_posted_date")
-	if err != nil {
-		return fmt.Errorf("store: inspect guild_subscriptions: %w", err)
-	}
-
-	if hasCol {
-		return nil
-	}
-
-	_, err = sqlDB.Exec(
-		`ALTER TABLE guild_subscriptions ADD COLUMN last_posted_date TEXT NOT NULL DEFAULT ''`,
-	)
-	if err != nil {
-		return fmt.Errorf("store: add last_posted_date column: %w", err)
+	if err := migrateEntriesWeekday(sqlDB); err != nil {
+		return err
 	}
 
 	return nil
-}
-
-// tableHasColumn queries PRAGMA table_info(<table>) to check whether column
-// exists. Callers must only pass trusted static table names because table is
-// interpolated directly into the PRAGMA statement.
-func tableHasColumn(sqlDB *sql.DB, table, column string) (bool, error) {
-	rows, err := sqlDB.Query(`PRAGMA table_info(` + table + `)`)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var (
-			cid        int
-			name       string
-			colType    string
-			notNull    int
-			defaultVal sql.NullString
-			pk         int
-		)
-
-		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
-			return false, err
-		}
-
-		if name == column {
-			return true, nil
-		}
-	}
-
-	return false, rows.Err()
 }

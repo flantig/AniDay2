@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	_ "time/tzdata"
+
+	"github.com/flantig/AniDay2/internal/models"
 )
 
 const leapRefYear = "2024"
@@ -28,30 +30,29 @@ var (
 )
 
 // ParseUserDate converts user date input ("", "today", "yesterday", MM-DD, M/D,
-// or month-name forms) into a zero-padded MM-DD day key and "January 02" label.
-// Relative keywords use refTime's calendar date in its own location (normalizing
-// yesterday via noon UTC to avoid DST shifts); explicit dates validate against
-// leap year 2024 so February 29 is always accepted.
-func ParseUserDate(input string, refTime time.Time) (string, string, error) {
+// or month-name forms) into a zero-padded MM-DD day key and effective calendar
+// year. Steps yesterday at noon UTC to handle Jan 1 -> Dec 31 (year-1) and DST
+// boundaries cleanly; explicit dates validate against 2024 so 02-29 stays valid.
+func ParseUserDate(input string, now time.Time) (string, int, error) {
 	trimmed := strings.TrimSpace(input)
 
 	switch strings.ToLower(trimmed) {
 	case "", "today":
-		return formatDateParts(refTime.Month(), refTime.Day()), refTime.Format("January 02"), nil
+		return formatDateParts(now.Month(), now.Day()), now.Year(), nil
 	case "yesterday":
-		prev := time.Date(refTime.Year(), refTime.Month(), refTime.Day()-1, 12, 0, 0, 0, time.UTC)
-		return formatDateParts(prev.Month(), prev.Day()), prev.Format("January 02"), nil
+		prev := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
+		return formatDateParts(prev.Month(), prev.Day()), prev.Year(), nil
 	}
 
 	if parsed, ok := parseNumericDate(trimmed); ok {
-		return formatDateParts(parsed.Month(), parsed.Day()), parsed.Format("January 02"), nil
+		return formatDateParts(parsed.Month(), parsed.Day()), now.Year(), nil
 	}
 
 	if parsed, ok := parseNamedDate(trimmed); ok {
-		return formatDateParts(parsed.Month(), parsed.Day()), parsed.Format("January 02"), nil
+		return formatDateParts(parsed.Month(), parsed.Day()), now.Year(), nil
 	}
 
-	return "", "", fmt.Errorf("invalid date %q: use MM-DD, Dec 08, or yesterday", input)
+	return "", 0, fmt.Errorf("invalid date %q: use MM-DD, Dec 08, or yesterday", input)
 }
 
 // FormatDayLabel formats an MM-DD day key as "January 02" using leap year 2024
@@ -66,14 +67,15 @@ func FormatDayLabel(dayKey string) string {
 }
 
 // IsValidDayKey strictly validates a 5-character MM-DD key against leap year 2024.
-// Accepts 02-29 and rejects non-padded forms like "2-9" or impossible dates like "02-30".
+// Accepts 02-29 and rejects non-padded forms like "2-9" or recurring "00-20" keys.
 func IsValidDayKey(dayKey string) bool {
-	if len(dayKey) != 5 || dayKey[2] != '-' {
-		return false
-	}
+	_, _, ok := models.ParseDayKey(dayKey)
+	return ok
+}
 
-	_, err := time.Parse("2006-01-02", leapRefYear+"-"+dayKey)
-	return err == nil
+// ParseDayKey extracts 1-based (month, day) integers from a valid MM-DD day key.
+func ParseDayKey(dayKey string) (int, int, bool) {
+	return models.ParseDayKey(dayKey)
 }
 
 // parseNumericDate parses M-D and M/D inputs by prepending leap year 2024 with

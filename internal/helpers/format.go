@@ -5,36 +5,16 @@ import (
 	"html"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/flantig/AniDay2/internal/models"
 )
 
-const (
-	maxSynopsisRunes = 1016
-	maxCreditRunes   = 64
-)
+const maxSynopsisRunes = 1016
 
 var (
-	htmlBreakRe   = regexp.MustCompile(`(?i)<\s*br\s*/?\s*>`)
-	htmlTagRe     = regexp.MustCompile(`<[^>]+>`)
-	blankLineRe   = regexp.MustCompile(`\n{3,}`)
-	inlineSpaceRe = regexp.MustCompile(`\s+`)
-	creditEscaper = strings.NewReplacer(
-		`\`, `\\`,
-		`*`, `\*`,
-		`_`, `\_`,
-		`~`, `\~`,
-		"`", "\\`",
-		`|`, `\|`,
-		`[`, `\[`,
-		`]`, `\]`,
-		`(`, `\(`,
-		`)`, `\)`,
-		`<`, `\<`,
-		`>`, `\>`,
-		`@`, "@\u200b",
-	)
+	htmlBreakRe = regexp.MustCompile(`(?i)<\s*br\s*/?\s*>`)
+	htmlTagRe   = regexp.MustCompile(`<[^>]+>`)
+	blankLineRe = regexp.MustCompile(`\n{3,}`)
 )
 
 // formatSynopsis converts HTML breaks to newlines, strips remaining tags,
@@ -63,23 +43,28 @@ func formatSynopsis(raw string) string {
 	return "||" + clean + "||"
 }
 
-// formatInfo builds the expanded embed's Info field from genres, score, length,
-// and source links. For MANGA entries with chapters, prefers Chapters over
-// Episodes; otherwise prefers positive Episodes before falling back to Chapters.
+// formatInfo builds the expanded embed's Info field from type, genres, score,
+// length, and source links. Suppresses placeholder Unknown/N/A lines on GAME
+// and OTHER entries when no genres or score were curated.
 func formatInfo(entry models.Entry) string {
 	var lines []string
+	nonAniList := isNonAniListType(entry.MediaType)
 
-	genres := "Unknown"
+	if typeLabel := formatMediaTypeLabel(entry.MediaType); typeLabel != "" {
+		lines = append(lines, fmt.Sprintf("**Type:** %s", typeLabel))
+	}
+
 	if len(entry.Genres) > 0 {
-		genres = strings.Join(entry.Genres, ", ")
+		lines = append(lines, fmt.Sprintf("**Genre:** %s", strings.Join(entry.Genres, ", ")))
+	} else if !nonAniList {
+		lines = append(lines, "**Genre:** Unknown")
 	}
-	lines = append(lines, fmt.Sprintf("**Genre:** %s", genres))
 
-	rating := strings.TrimSpace(entry.Score)
-	if rating == "" {
-		rating = "N/A"
+	if rating := strings.TrimSpace(entry.Score); rating != "" {
+		lines = append(lines, fmt.Sprintf("**Rating:** %s", rating))
+	} else if !nonAniList {
+		lines = append(lines, "**Rating:** N/A")
 	}
-	lines = append(lines, fmt.Sprintf("**Rating:** %s", rating))
 
 	switch {
 	case entry.MediaType == models.MediaTypeManga && entry.Chapters > 0:
@@ -103,7 +88,7 @@ func formatInfo(entry models.Entry) string {
 func formatLinks(entry models.Entry) string {
 	var parts []string
 
-	if url := strings.TrimSpace(entry.AniListURL); url != "" {
+	if url := strings.TrimSpace(entry.AniListURL); url != "" && !isNonAniListType(entry.MediaType) {
 		parts = append(parts, fmt.Sprintf("[AniList](%s)", url))
 	}
 
@@ -116,33 +101,22 @@ func formatLinks(entry models.Entry) string {
 	return strings.Join(parts, " | ")
 }
 
-// sanitizeCredit collapses whitespace, clamps length, escapes Discord markdown
-// characters, and inserts a zero-width space after "@" so untrusted usernames
-// cannot trigger mentions (@everyone, @here, <@id>) or inject markdown links.
-func sanitizeCredit(raw string) string {
-	collapsed := strings.TrimSpace(inlineSpaceRe.ReplaceAllString(raw, " "))
-	if collapsed == "" {
+func formatMediaTypeLabel(mediaType string) string {
+	switch strings.ToUpper(strings.TrimSpace(mediaType)) {
+	case models.MediaTypeAnime:
+		return "Anime"
+	case models.MediaTypeManga:
+		return "Manga"
+	case models.MediaTypeGame:
+		return "Game"
+	case models.MediaTypeOther:
+		return "Other"
+	default:
 		return ""
 	}
-
-	clamped := TruncateRunes(collapsed, maxCreditRunes)
-	return creditEscaper.Replace(clamped)
 }
 
-// TruncateRunes truncates s to at most max UTF-8 runes without splitting
-// multi-byte characters, appending "..." when max > 3 and truncation occurs.
-// Callers must pass max >= 0.
-func TruncateRunes(s string, max int) string {
-	if max <= 0 {
-		return ""
-	}
-	if utf8.RuneCountInString(s) <= max {
-		return s
-	}
-
-	if max <= 3 {
-		return string([]rune(s)[:max])
-	}
-
-	return string([]rune(s)[:max-3]) + "..."
+func isNonAniListType(mediaType string) bool {
+	mt := strings.ToUpper(strings.TrimSpace(mediaType))
+	return mt == models.MediaTypeGame || mt == models.MediaTypeOther
 }

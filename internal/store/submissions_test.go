@@ -162,7 +162,7 @@ func TestApproveSubmissionDoubleApproveRace(t *testing.T) {
 		t.Fatalf("race results: successes=%d notPending=%d otherErrors=%v", successes, notPending, otherErrors)
 	}
 
-	entries, err := db.ListByDayKey(ctx, "04-09", true)
+	entries, err := db.ListByDayKey(ctx, "04-09", 2026, true)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("expected 1 approved entry, got len=%d err=%v", len(entries), err)
 	}

@@ -600,7 +600,7 @@ func TestReviewerAuthAndDoubleApproveRaceSafety(t *testing.T) {
 	close(start)
 	wg.Wait()
 
-	entries, err := db.ListByDayKey(ctx, "12-08", true)
+	entries, err := db.ListByDayKey(ctx, "12-08", 2026, true)
 	if err != nil {
 		t.Fatalf("ListByDayKey: %v", err)
 	}
@@ -651,7 +651,7 @@ func TestReviewerAuthAndDoubleApproveRaceSafety(t *testing.T) {
 	if !foundNotPending {
 		t.Fatalf("expected sequential post-approval click to receive 'no longer pending'")
 	}
-	entriesAfter, _ := db.ListByDayKey(ctx, "12-08", true)
+	entriesAfter, _ := db.ListByDayKey(ctx, "12-08", 2026, true)
 	if len(entriesAfter) != 1 {
 		t.Fatalf("expected 1 entry after post-approval click, got %d", len(entriesAfter))
 	}

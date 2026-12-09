@@ -3,10 +3,8 @@ package commands
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/flantig/AniDay2/internal/helpers"
@@ -42,12 +40,12 @@ func (h *Handler) validateSubmitInput(i *discordgo.InteractionCreate) (validated
 		return validatedSubmit{}, "Please provide a calendar date (e.g. MM-DD, Dec 08, or yesterday)."
 	}
 
-	dayKey, dayLabel, err := helpers.ParseUserDate(rawDate, h.nowLocal())
+	dayKey, _, err := helpers.ParseUserDate(rawDate, h.nowLocal())
 	if err != nil {
 		return validatedSubmit{}, err.Error()
 	}
-	month, day, err := parseDayKeyParts(dayKey)
-	if err != nil {
+	month, day, ok := helpers.ParseDayKey(dayKey)
+	if !ok {
 		return validatedSubmit{}, "Invalid calendar date."
 	}
 
@@ -72,7 +70,7 @@ func (h *Handler) validateSubmitInput(i *discordgo.InteractionCreate) (validated
 		}
 	}
 
-	mediaType, ok := normalizeSubmitMediaType(optionString(i, "media_type"))
+	mediaType, ok := NormalizeMediaType(optionString(i, "media_type"))
 	if !ok {
 		mediaType = models.MediaTypeUnknown
 	}
@@ -82,7 +80,7 @@ func (h *Handler) validateSubmitInput(i *discordgo.InteractionCreate) (validated
 		month:           month,
 		day:             day,
 		dayKey:          dayKey,
-		dayLabel:        dayLabel,
+		dayLabel:        helpers.FormatDayLabel(dayKey),
 		attachment:      att,
 		submitterID:     submitterID,
 		submitterName:   submitterName,
@@ -134,32 +132,4 @@ func optionBool(i *discordgo.InteractionCreate, name string) bool {
 	}
 
 	return false
-}
-
-func downloadErrorMessage(err error) string {
-	switch {
-	case errors.Is(err, media.ErrAttachmentTooLarge):
-		return "Image is too large (maximum allowed size is 25 MB)."
-	case errors.Is(err, media.ErrNonImageAttachment):
-		return "Attached file is not a supported image (PNG, JPEG, GIF, or WebP)."
-	case errors.Is(err, media.ErrDisallowedAttachmentURL):
-		return "Attachment URL must come from Discord CDN over HTTPS."
-	default:
-		return "Failed to download the attached image. Please try again."
-	}
-}
-
-// formatRetryAfter formats cooldown durations concisely for rate-limit replies,
-// clamping sub-second waits to "1s" and rounding minute waits up to whole minutes.
-func formatRetryAfter(d time.Duration) string {
-	if d <= time.Minute {
-		secs := int(d.Round(time.Second).Seconds())
-		if secs < 1 {
-			secs = 1
-		}
-		return fmt.Sprintf("%ds", secs)
-	}
-
-	mins := int((d + time.Minute - 1) / time.Minute)
-	return fmt.Sprintf("%dm", mins)
 }

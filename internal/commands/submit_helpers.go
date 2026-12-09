@@ -1,112 +1,17 @@
 package commands
 
 import (
-	"context"
+	"errors"
 	"fmt"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/flantig/AniDay2/internal/helpers"
 	"github.com/flantig/AniDay2/internal/media"
 	"github.com/flantig/AniDay2/internal/models"
+	"github.com/flantig/AniDay2/internal/store"
 )
-
-const maxPHashHamming = 8
-
-// matchesMediaHash reports whether two media items match on exact SHA-256
-// (case-insensitive) or perceptual dHash Hamming distance <= 8. Malformed or
-// legacy non-16-char pHashes are safely skipped rather than failing dedupe.
-func matchesMediaHash(shaA, phashA, shaB, phashB string) bool {
-	if shaA != "" && shaB != "" && strings.EqualFold(shaA, shaB) {
-		return true
-	}
-
-	if phashA != "" && phashB != "" {
-		if dist, err := media.HammingHex(phashA, phashB); err == nil && dist <= maxPHashHamming {
-			return true
-		}
-	}
-
-	return false
-}
-
-func hasDuplicateInEntries(sha, phash string, entries []models.Entry) bool {
-	for _, entry := range entries {
-		if matchesMediaHash(sha, phash, entry.SHA256, entry.PHash) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// hasDuplicateInPending checks pending rows for a matching SHA-256 or pHash.
-// Pass excludeID > 0 to skip the current submission during date-change edits.
-func hasDuplicateInPending(sha, phash string, pending []models.Submission, excludeID int64) bool {
-	for _, sub := range pending {
-		if excludeID > 0 && sub.ID == excludeID {
-			continue
-		}
-		if matchesMediaHash(sha, phash, sub.SHA256, sub.PHash) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// lookupAniListByTitle resolves title via h.AniList. When mediaType is empty or
-// UNKNOWN, queries ANIME first and falls back to MANGA only on a clean miss.
-func (h *Handler) lookupAniListByTitle(
-	ctx context.Context,
-	title string,
-	mediaType string,
-) (*models.AniListMedia, error) {
-	trimmed := strings.TrimSpace(title)
-	if h.AniList == nil || trimmed == "" {
-		return nil, nil
-	}
-
-	norm, _ := normalizeSubmitMediaType(mediaType)
-	if norm == models.MediaTypeAnime || norm == models.MediaTypeManga {
-		return h.AniList.LookupByTitle(ctx, trimmed, norm)
-	}
-
-	found, err := h.AniList.LookupByTitle(ctx, trimmed, models.MediaTypeAnime)
-	if err != nil || found != nil {
-		return found, err
-	}
-
-	return h.AniList.LookupByTitle(ctx, trimmed, models.MediaTypeManga)
-}
-
-// applyAniListMetadata copies AniList match metadata onto sub and combines
-// userNSFW with m.IsAdult so adult titles cannot lose their NSFW flag on fetch.
-func applyAniListMetadata(sub *models.Submission, m *models.AniListMedia, userNSFW bool) {
-	if m == nil {
-		return
-	}
-
-	if title := strings.TrimSpace(m.Title); title != "" {
-		sub.Title = title
-	}
-	if mt := strings.TrimSpace(m.MediaType); mt != "" {
-		sub.MediaType = mt
-	}
-	sub.AniListID = m.ID
-	sub.AniListURL = strings.TrimSpace(m.SiteURL)
-	sub.Description = strings.TrimSpace(m.Description)
-	if m.AverageScore > 0 {
-		sub.Score = fmt.Sprintf("%d%%", m.AverageScore)
-	} else {
-		sub.Score = ""
-	}
-	sub.Genres = append([]string(nil), m.Genres...)
-	sub.Episodes = m.Episodes
-	sub.Chapters = m.Chapters
-	sub.IsNSFW = userNSFW || m.IsAdult
-}
 
 // isAuthorizedReviewer verifies that the interaction originated in the configured
 // ReviewChannelID and that the actor is OwnerUserID, a guild Administrator, or
@@ -172,39 +77,53 @@ func (h *Handler) updateReviewCard(
 	}
 }
 
-func parseDayKeyParts(dayKey string) (int, int, error) {
-	if !helpers.IsValidDayKey(dayKey) {
-		return 0, 0, fmt.Errorf("invalid day key %q", dayKey)
+// handleCreateSubmissionError translates pending queue cap and duplicate errors
+// into user-facing deferred replies and logs unexpected SQLite failures.
+func (h *Handler) handleCreateSubmissionError(
+	s *discordgo.Session,
+	i *discordgo.InteractionCreate,
+	err error,
+	dayLabel string,
+) {
+	switch {
+	case errors.Is(err, store.ErrPendingQueueFull):
+		h.editText(s, i, "The moderation queue is currently full (100 pending submissions). Please try again later.")
+	case errors.Is(err, store.ErrUserPendingLimit):
+		h.editText(s, i, "You already have 5 submissions awaiting review. Please wait for them to be reviewed first.")
+	case errors.Is(err, store.ErrDuplicatePending):
+		h.editText(s, i, duplicateSubmissionReply(dayLabel))
+	default:
+		h.logf("submit create row failed: %v", err)
+		h.editText(s, i, "Failed to save your submission. Please try again.")
 	}
-
-	month, err := strconv.Atoi(dayKey[0:2])
-	if err != nil {
-		return 0, 0, fmt.Errorf("parse month %q: %w", dayKey, err)
-	}
-
-	day, err := strconv.Atoi(dayKey[3:5])
-	if err != nil {
-		return 0, 0, fmt.Errorf("parse day %q: %w", dayKey, err)
-	}
-
-	return month, day, nil
 }
 
-// normalizeSubmitMediaType normalizes media_type strings to ANIME, MANGA, or
-// UNKNOWN (for blank inputs) and returns ok=false on unrecognized values.
-func normalizeSubmitMediaType(raw string) (string, bool) {
-	switch strings.ToUpper(strings.TrimSpace(raw)) {
-	case "":
-		return models.MediaTypeUnknown, true
-	case models.MediaTypeAnime:
-		return models.MediaTypeAnime, true
-	case models.MediaTypeManga:
-		return models.MediaTypeManga, true
-	case models.MediaTypeUnknown:
-		return models.MediaTypeUnknown, true
+func downloadErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, media.ErrAttachmentTooLarge):
+		return "Image is too large (maximum allowed size is 25 MB)."
+	case errors.Is(err, media.ErrNonImageAttachment):
+		return "Attached file is not a supported image (PNG, JPEG, GIF, or WebP)."
+	case errors.Is(err, media.ErrDisallowedAttachmentURL):
+		return "Attachment URL must come from Discord CDN over HTTPS."
 	default:
-		return "", false
+		return "Failed to download the attached image. Please try again."
 	}
+}
+
+// formatRetryAfter formats cooldown durations concisely for rate-limit replies,
+// clamping sub-second waits to "1s" and rounding minute waits up to whole minutes.
+func formatRetryAfter(d time.Duration) string {
+	if d <= time.Minute {
+		secs := int(d.Round(time.Second).Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		return fmt.Sprintf("%ds", secs)
+	}
+
+	mins := int((d + time.Minute - 1) / time.Minute)
+	return fmt.Sprintf("%dm", mins)
 }
 
 func interactionActorLabel(i *discordgo.InteractionCreate) string {
