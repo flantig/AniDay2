@@ -2,7 +2,6 @@ package media
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"image"
 	"image/draw"
@@ -11,23 +10,58 @@ import (
 	"github.com/flantig/AniDay2/submitapi"
 )
 
-// convertAPNG composites each frame onto an RGBA canvas (blend_op SOURCE or
-// OVER, then dispose_op NONE, BACKGROUND or PREVIOUS) and streams every
-// full-canvas frame into a looping GIF as soon as it is quantized, so memory
-// stays near one canvas, one decoded frame and the output, never all frames.
-// Conversion aborts with ErrOutputTooLarge once the GIF passes MaxImageBytes.
+// convertAPNG makes two passes over the animation. The first samples every
+// composited frame into a colour histogram and builds one global palette by
+// median cut; the second dithers each frame onto that palette and streams it
+// into a looping GIF. Conversion aborts with ErrOutputTooLarge once the GIF
+// passes MaxImageBytes, which only the second pass can notice.
 func convertAPNG(a *apngImage) ([]byte, error) {
-	bounds := image.Rect(0, 0, a.width, a.height)
-	canvas := image.NewRGBA(bounds)
-	paletted := image.NewPaletted(bounds, gifPalette)
-	out := gifStreamHeader(a.width, a.height)
+	hist := newColorHistogram(a.width*a.height*len(a.frames), a.width)
+	err := a.composite(func(canvas *image.RGBA, _ *apngFrame) error {
+		hist.add(canvas)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	q := hist.quantizer()
+	paletted := image.NewPaletted(image.Rect(0, 0, a.width, a.height), q.palette)
+	var out []byte
 	var scratch bytes.Buffer
+
+	err = a.composite(func(canvas *image.RGBA, f *apngFrame) error {
+		q.dither(paletted, canvas)
+
+		var err error
+		if out, err = appendGIFFrame(out, &scratch, paletted, f.delay); err != nil {
+			return err
+		}
+		if len(out)+1 > submitapi.MaxImageBytes {
+			return ErrOutputTooLarge
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return append(out, gifTrailer), nil
+}
+
+// composite replays the animation on one RGBA canvas (blend_op SOURCE or
+// OVER, then dispose_op NONE, BACKGROUND or PREVIOUS) and hands fn the full
+// canvas after each frame is drawn, before it is disposed. Frames are decoded
+// afresh on every call, so memory stays near one canvas and one decoded frame,
+// never all frames. An error from fn stops the replay and is returned.
+func (a *apngImage) composite(fn func(canvas *image.RGBA, f *apngFrame) error) error {
+	canvas := image.NewRGBA(image.Rect(0, 0, a.width, a.height))
 
 	for i := range a.frames {
 		f := &a.frames[i]
 		img, err := a.decodeFrame(f)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		saved := snapshotForDispose(canvas, f, i == 0)
@@ -37,18 +71,13 @@ func convertAPNG(a *apngImage) ([]byte, error) {
 		}
 		draw.Draw(canvas, f.rect, img, img.Bounds().Min, op)
 
-		quantizeFloydSteinberg(paletted, canvas)
-		if out, err = appendGIFFrame(out, &scratch, paletted, f.delay); err != nil {
-			return nil, err
+		if err := fn(canvas, f); err != nil {
+			return err
 		}
-		if len(out)+1 > submitapi.MaxImageBytes {
-			return nil, ErrOutputTooLarge
-		}
-
 		disposeFrame(canvas, f, saved, i == 0)
 	}
 
-	return append(out, gifTrailer), nil
+	return nil
 }
 
 // snapshotForDispose copies the frame's region before drawing when its
@@ -76,38 +105,41 @@ func disposeFrame(canvas *image.RGBA, f *apngFrame, saved *image.RGBA, first boo
 	}
 }
 
-// gifStreamHeader writes "GIF89a", a screen descriptor with no global colour
-// table (every frame carries its own) and the loop-forever extension.
-func gifStreamHeader(width, height int) []byte {
-	out := append([]byte(nil), gif89Magic...)
-	out = binary.LittleEndian.AppendUint16(out, uint16(width))
-	out = binary.LittleEndian.AppendUint16(out, uint16(height))
-	out = append(out, 0, 0, 0)
-
-	return append(out, gifLoopForever...)
-}
-
-// appendGIFFrame encodes one full-canvas frame with gif.EncodeAll and splices
-// its graphic control extension, descriptor, local colour table and LZW data
-// onto out. With a set Config and no global palette, EncodeAll always writes a
-// 13-byte header first and a 1-byte trailer last, which are cut. Every frame
-// uses DisposalBackground so transparent pixels never show the previous frame.
+// appendGIFFrame encodes one full-canvas frame with gif.EncodeAll, passing
+// the frame's palette as the global colour table so no frame repeats it in a
+// local table. The first call keeps EncodeAll's header and global table and
+// adds the loop-forever block after them; every call then splices the
+// frame's graphic control extension, descriptor and LZW data, cutting the
+// header and the 1-byte trailer. Every frame uses DisposalBackground so
+// transparent pixels never show the previous frame.
 func appendGIFFrame(out []byte, scratch *bytes.Buffer, frame *image.Paletted, delay int) ([]byte, error) {
 	scratch.Reset()
 	err := gif.EncodeAll(scratch, &gif.GIF{
 		Image:    []*image.Paletted{frame},
 		Delay:    []int{delay},
 		Disposal: []byte{gif.DisposalBackground},
-		Config:   image.Config{Width: frame.Rect.Dx(), Height: frame.Rect.Dy()},
+		Config: image.Config{
+			ColorModel: frame.Palette,
+			Width:      frame.Rect.Dx(),
+			Height:     frame.Rect.Dy(),
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("media: encode GIF frame: %w", err)
 	}
 
 	encoded := scratch.Bytes()
-	if len(encoded) < 14 || encoded[len(encoded)-1] != gifTrailer {
+	if len(encoded) < 13 {
+		return nil, fmt.Errorf("media: unexpected GIF frame layout")
+	}
+	header := 13 + gifColorTableSize(encoded[10])
+	if len(encoded) <= header || encoded[len(encoded)-1] != gifTrailer {
 		return nil, fmt.Errorf("media: unexpected GIF frame layout")
 	}
 
-	return append(out, encoded[13:len(encoded)-1]...), nil
+	if len(out) == 0 {
+		out = append(append(out, encoded[:header]...), gifLoopForever...)
+	}
+
+	return append(out, encoded[header:len(encoded)-1]...), nil
 }
