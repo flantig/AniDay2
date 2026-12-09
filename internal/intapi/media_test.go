@@ -107,3 +107,39 @@ func TestAniListCoverGuardsAndCaches(t *testing.T) {
 		t.Fatalf("lookups=%v cdn hits=%d, want [457] and 2", ids, ah.cover.hits.Load())
 	}
 }
+
+func TestEntryCoverServesLocalOnly(t *testing.T) {
+	ah := newAPIHarness(t)
+	img := testPNG(t)
+	if err := os.MkdirAll(ah.coverDir, 0o755); err != nil {
+		t.Fatalf("mkdir covers: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(ah.coverDir, "entry-42.img"), img, 0o644); err != nil {
+		t.Fatalf("write cover: %v", err)
+	}
+
+	path := EntriesPath + "/42/cover"
+	if resp := ah.get(t, path, "wrong"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthorized status = %d, want 401", resp.StatusCode)
+	}
+	resp := ah.get(t, path, string(testSecret))
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, img) ||
+		resp.Header.Get("Content-Type") != "image/png" ||
+		resp.Header.Get("Cache-Control") != "public, max-age=604800" ||
+		resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("entry cover status=%d len=%d headers=%v", resp.StatusCode, len(body), resp.Header)
+	}
+	if resp := ah.get(t, path, string(testSecret), "If-None-Match", resp.Header.Get("ETag")); resp.StatusCode != http.StatusNotModified {
+		t.Fatalf("revalidate status = %d, want 304", resp.StatusCode)
+	}
+	if resp := ah.get(t, EntriesPath+"/99/cover", string(testSecret)); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing cover status = %d, want 404", resp.StatusCode)
+	}
+	if resp := ah.get(t, EntriesPath+"/0/cover", string(testSecret)); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid id status = %d, want 400", resp.StatusCode)
+	}
+	if ids, _, _ := ah.al.calls(); len(ids) != 0 || ah.cover.hits.Load() != 0 {
+		t.Fatalf("local entry cover triggered remote fetch: lookups=%v cdn=%d", ids, ah.cover.hits.Load())
+	}
+}

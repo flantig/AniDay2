@@ -5,13 +5,25 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/flantig/AniDay2/internal/anilist"
 )
+
+// handleEntryCover serves GET /internal/v1/entries/{entryID}/cover strictly
+// from local <coverDir>/entry-{entryID}.img with zero remote fetching.
+func (a *apiHandler) handleEntryCover(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("entryID"), 10, 64)
+	if err != nil || id <= 0 {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	if a.coverDir == "" || !serveLocalCoverFile(w, r, filepath.Join(a.coverDir, fmt.Sprintf("entry-%d.img", id))) {
+		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
+	}
+}
 
 // handleAniListCover serves GET /internal/v1/anilist/cover/{anilistID} from
 // <coverDir>/<id>.img first. On miss, consults anilist_cache (id:<id>) and only
@@ -28,11 +40,8 @@ func (a *apiHandler) handleAniListCover(w http.ResponseWriter, r *http.Request) 
 	diskPath := ""
 	if a.coverDir != "" {
 		diskPath = filepath.Join(a.coverDir, fmt.Sprintf("%d.img", id))
-		if data, err := os.ReadFile(diskPath); err == nil {
-			if ct, ok := detectCoverContentType(data); ok {
-				serveCoverBytes(w, r, data, ct)
-				return
-			}
+		if serveLocalCoverFile(w, r, diskPath) {
+			return
 		}
 	}
 

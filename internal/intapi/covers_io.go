@@ -54,6 +54,23 @@ func detectCoverContentType(data []byte) (string, bool) {
 	}
 }
 
+// serveLocalCoverFile reads a cached cover file from disk, verifies its image
+// magic bytes (JPEG, PNG, or WebP), and serves it with ETag/Cache-Control
+// headers. Returns false if the file is missing, unreadable, or invalid.
+func serveLocalCoverFile(w http.ResponseWriter, r *http.Request, path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	ct, ok := detectCoverContentType(data)
+	if !ok {
+		return false
+	}
+
+	serveCoverBytes(w, r, data, ct)
+	return true
+}
+
 func serveCoverBytes(w http.ResponseWriter, r *http.Request, data []byte, contentType string) {
 	sum := sha256.Sum256(data)
 	etag := `"` + hex.EncodeToString(sum[:]) + `"`

@@ -58,7 +58,7 @@ func (a *apiHandler) handleDayEntries(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]submitapi.EntryItem, 0, len(entries))
 	for _, entry := range entries {
-		items = append(items, toEntryItem(entry))
+		items = append(items, toEntryItem(entry, a.coverDir))
 	}
 
 	writeJSON(w, a.log, submitapi.DayEntriesResponse{Day: dayKey, Year: year, Entries: items})

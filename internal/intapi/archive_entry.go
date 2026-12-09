@@ -1,11 +1,15 @@
 package intapi
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/flantig/AniDay2/internal/anilist"
+	"github.com/flantig/AniDay2/internal/helpers"
 	"github.com/flantig/AniDay2/internal/models"
 	"github.com/flantig/AniDay2/submitapi"
 )
@@ -13,9 +17,10 @@ import (
 const variantGlitch = "glitch"
 
 // toEntryItem maps an archive entry to its public wire DTO, never copying
-// submitter or Reddit provenance. Glitch variants mask every detail with "???"
-// and GAME/OTHER entries never expose AniList links or covers.
-func toEntryItem(entry models.Entry) submitapi.EntryItem {
+// submitter or Reddit provenance. Glitch variants mask every detail with "???".
+// Normal entries expose curated external links with LinkLabel, AniList covers
+// when AniListID > 0, and local entry-{id}.img covers otherwise.
+func toEntryItem(entry models.Entry, coverDir string) submitapi.EntryItem {
 	item := submitapi.EntryItem{
 		ID:        entry.ID,
 		Day:       entry.DayKey,
@@ -37,13 +42,28 @@ func toEntryItem(entry models.Entry) submitapi.EntryItem {
 		strings.EqualFold(entry.MediaType, models.MediaTypeOther)
 	item.Synopsis = anilist.CleanDescription(entry.Description)
 	item.Info = buildEntryInfo(entry)
+	if rawURL := strings.TrimSpace(entry.AniListURL); rawURL != "" {
+		item.AniList = rawURL
+		item.LinkLabel = helpers.LinkLabel(rawURL)
+	}
 	if !nonAniList {
-		item.AniList = strings.TrimSpace(entry.AniListURL)
 		item.AniListID = entry.AniListID
 		item.HasCover = entry.AniListID > 0
 	}
+	if !item.HasCover && hasLocalEntryCover(coverDir, entry.ID) {
+		item.HasEntryCover = true
+	}
 
 	return item
+}
+
+func hasLocalEntryCover(coverDir string, entryID int64) bool {
+	if coverDir == "" || entryID <= 0 {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(coverDir, fmt.Sprintf("entry-%d.img", entryID)))
+
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
 // buildEntryInfo emits the ordered key/value rows: Type (GAME/OTHER only), up

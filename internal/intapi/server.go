@@ -19,11 +19,12 @@ import (
 )
 
 const (
-	SubmitPath = "/internal/v1/submissions"
-	DaysPath   = "/internal/v1/days"
-	ImagesPath = "/internal/v1/images"
-	SearchPath = "/internal/v1/anilist/search"
-	CoverPath  = "/internal/v1/anilist/cover"
+	SubmitPath  = "/internal/v1/submissions"
+	DaysPath    = "/internal/v1/days"
+	ImagesPath  = "/internal/v1/images"
+	SearchPath  = "/internal/v1/anilist/search"
+	CoverPath   = "/internal/v1/anilist/cover"
+	EntriesPath = "/internal/v1/entries"
 
 	readTimeout     = 20 * time.Second
 	shutdownTimeout = readTimeout + commands.MaxSubmitDuration
@@ -96,6 +97,7 @@ func NewServer(cfg Config) *http.Server {
 	mux.Handle("GET "+ImagesPath+"/{entryID}", requireSecret(cfg.Secret, logger, api.handleEntryImage))
 	mux.Handle("GET "+SearchPath, requireSecret(cfg.Secret, logger, api.handleAniListSearch))
 	mux.Handle("GET "+CoverPath+"/{anilistID}", requireSecret(cfg.Secret, logger, api.handleAniListCover))
+	mux.Handle("GET "+EntriesPath+"/{entryID}/cover", requireSecret(cfg.Secret, logger, api.handleEntryCover))
 
 	return &http.Server{
 		Addr:              cfg.Addr,

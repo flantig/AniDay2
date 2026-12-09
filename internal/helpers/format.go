@@ -3,6 +3,7 @@ package helpers
 import (
 	"fmt"
 	"html"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -82,16 +83,46 @@ func formatInfo(entry models.Entry) string {
 	return strings.Join(lines, "\n")
 }
 
-// formatLinks renders the AniList link for public entry posts, or "" when
-// there is none. Community submitters are deliberately not credited in
-// public; entries.source_author is still stored and moderators see the
-// submitter on the private review card.
-func formatLinks(entry models.Entry) string {
-	if url := strings.TrimSpace(entry.AniListURL); url != "" && !isNonAniListType(entry.MediaType) {
-		return fmt.Sprintf("[AniList](%s)", url)
+// LinkLabel maps a curated source URL's host to a concise display label
+// for Discord embeds and archive API clients, falling back to "Source".
+func LinkLabel(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "Source"
 	}
 
-	return ""
+	switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
+	case "anilist.co":
+		return "AniList"
+	case "metacritic.com":
+		return "Metacritic"
+	case "igdb.com":
+		return "IGDB"
+	case "imdb.com":
+		return "IMDb"
+	case "hololive.hololivepro.com", "hololivepro.com":
+		return "hololive"
+	case "en.wikipedia.org", "wikipedia.org":
+		return "Wikipedia"
+	default:
+		return "Source"
+	}
+}
+
+// formatLinks renders the external source link for public entry posts, or ""
+// when none is set or the URL is not a valid https link. Community submitters
+// are never credited publicly; moderators still see source_author on review cards.
+func formatLinks(entry models.Entry) string {
+	raw := strings.TrimSpace(entry.AniListURL)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" {
+		return ""
+	}
+
+	return fmt.Sprintf("[%s](%s)", LinkLabel(raw), raw)
 }
 
 func formatMediaTypeLabel(mediaType string) string {

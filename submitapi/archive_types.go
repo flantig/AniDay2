@@ -16,20 +16,22 @@ type DayEntriesResponse struct {
 // EntryItem is the public-safe archive representation of a single entry with
 // zero submitter or Reddit provenance fields.
 type EntryItem struct {
-	ID        int64       `json:"id"`
-	Day       string      `json:"day"`
-	Title     string      `json:"title"`
-	Name      string      `json:"name"`
-	MediaType string      `json:"media_type"`
-	Synopsis  string      `json:"synopsis"`
-	Info      [][2]string `json:"info"`
-	AniList   string      `json:"anilist"`
-	AniListID int         `json:"anilist_id"`
-	HasCover  bool        `json:"has_cover"`
-	Width     int         `json:"width"`
-	Height    int         `json:"height"`
-	NSFW      bool        `json:"nsfw"`
-	Variant   string      `json:"variant"`
+	ID            int64       `json:"id"`
+	Day           string      `json:"day"`
+	Title         string      `json:"title"`
+	Name          string      `json:"name"`
+	MediaType     string      `json:"media_type"`
+	Synopsis      string      `json:"synopsis"`
+	Info          [][2]string `json:"info"`
+	AniList       string      `json:"anilist"`
+	LinkLabel     string      `json:"link_label,omitempty"`
+	AniListID     int         `json:"anilist_id"`
+	HasCover      bool        `json:"has_cover"`
+	HasEntryCover bool        `json:"has_entry_cover,omitempty"`
+	Width         int         `json:"width"`
+	Height        int         `json:"height"`
+	NSFW          bool        `json:"nsfw"`
+	Variant       string      `json:"variant"`
 }
 
 // SearchResponse wraps up to 6 ANIME/MANGA AniList search candidates.
