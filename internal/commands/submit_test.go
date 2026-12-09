@@ -35,12 +35,14 @@ type recordedDiscordReq struct {
 
 // mockDiscordTransport records every Discord REST request and answers 200 with a
 // canned message body. fail maps a URL path suffix to an HTTP status that is
-// returned instead, with a Discord-style JSON error body.
+// returned instead, with a Discord-style JSON error body whose code is
+// failCode (50001 Missing Access when zero).
 type mockDiscordTransport struct {
 	mu       sync.Mutex
 	requests []recordedDiscordReq
 	guilds   map[string]string
 	fail     map[string]int
+	failCode int
 }
 
 func (m *mockDiscordTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -64,7 +66,11 @@ func (m *mockDiscordTransport) RoundTrip(req *http.Request) (*http.Response, err
 
 	for suffix, status := range m.fail {
 		if strings.HasSuffix(req.URL.Path, suffix) {
-			return jsonResponse(req, status, `{"message":"Missing Access","code":50001}`), nil
+			code := m.failCode
+			if code == 0 {
+				code = discordgo.ErrCodeMissingAccess
+			}
+			return jsonResponse(req, status, fmt.Sprintf(`{"message":"Discord error","code":%d}`, code)), nil
 		}
 	}
 
@@ -431,26 +437,6 @@ func TestReviewerAuthAndDoubleApproveRaceSafety(t *testing.T) {
 	}
 	s := newMockDiscordSession(t, tr)
 
-	makeClick := func(channelID, guildID, userID string, perms int64, customID string) *discordgo.InteractionCreate {
-		return &discordgo.InteractionCreate{
-			Interaction: &discordgo.Interaction{
-				ID:        "int-" + userID,
-				AppID:     "app-1",
-				Token:     "tok-" + userID,
-				Type:      discordgo.InteractionMessageComponent,
-				ChannelID: channelID,
-				GuildID:   guildID,
-				Member: &discordgo.Member{
-					Permissions: perms,
-					User:        &discordgo.User{ID: userID, Username: userID},
-				},
-				Data: discordgo.MessageComponentInteractionData{
-					CustomID: customID,
-				},
-			},
-		}
-	}
-
 	// Part A: isAuthorizedReviewer checks channel, owner, guild admin, guild owner, and rejects non-admins.
 	noChannelHandler := &Handler{OwnerUserID: "bot-owner"}
 	if noChannelHandler.isAuthorizedReviewer(s, makeClick("rev-ch", "g1", "bot-owner", discordgo.PermissionAdministrator, "sub:approve:1")) {
@@ -686,4 +672,26 @@ func parseMultipartWebhookEdit(t *testing.T, req recordedDiscordReq) ([]byte, st
 	}
 
 	return payloadJSON, fileName, fileBytes
+}
+
+// makeClick builds a review-button click from userID with the given guild
+// permissions in channelID.
+func makeClick(channelID, guildID, userID string, perms int64, customID string) *discordgo.InteractionCreate {
+	return &discordgo.InteractionCreate{
+		Interaction: &discordgo.Interaction{
+			ID:        "int-" + userID,
+			AppID:     "app-1",
+			Token:     "tok-" + userID,
+			Type:      discordgo.InteractionMessageComponent,
+			ChannelID: channelID,
+			GuildID:   guildID,
+			Member: &discordgo.Member{
+				Permissions: perms,
+				User:        &discordgo.User{ID: userID, Username: userID},
+			},
+			Data: discordgo.MessageComponentInteractionData{
+				CustomID: customID,
+			},
+		},
+	}
 }

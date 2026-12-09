@@ -83,7 +83,8 @@ func (h *Handler) openReviewModal(
 // handleApprove promotes a pending submission to the live entries table and
 // <dataDir>/images. If ApproveSubmission fails after a newly created blob write,
 // rolls back finalKey (never deleting pre-existing live files); staged pending
-// bytes are deleted only after the DB transaction commits.
+// bytes are deleted only after the DB transaction commits. The submitter is
+// DMed last, best effort, after the moderator has their reply.
 func (h *Handler) handleApprove(s *discordgo.Session, i *discordgo.InteractionCreate, subID int64) {
 	if err := deferEphemeral(s, i); err != nil {
 		h.logf("approve defer failed: %v", err)
@@ -176,6 +177,7 @@ func (h *Handler) handleApprove(s *discordgo.Session, i *discordgo.InteractionCr
 
 	h.updateReviewCard(s, i, *sub, note, true)
 	h.editText(s, i, replyMsg)
+	h.notifySubmitter(s, *sub, true)
 }
 
 // canRollbackFinalBlob prevents deleting finalKey if a racing approver
@@ -190,8 +192,9 @@ func (h *Handler) canRollbackFinalBlob(ctx context.Context, subID int64) bool {
 }
 
 // handleReject atomically transitions a pending submission to rejected, deletes
-// staged pending bytes (logging cleanup errors without reverting SQLite), and
-// disables the review card buttons with a rejection note.
+// staged pending bytes (logging cleanup errors without reverting SQLite),
+// disables the review card buttons with a rejection note, then DMs the
+// submitter (best effort, after the moderator has their reply).
 func (h *Handler) handleReject(s *discordgo.Session, i *discordgo.InteractionCreate, subID int64) {
 	if err := deferEphemeral(s, i); err != nil {
 		h.logf("reject defer failed: %v", err)
@@ -218,10 +221,14 @@ func (h *Handler) handleReject(s *discordgo.Session, i *discordgo.InteractionCre
 		}
 	}
 
-	if sub, err := h.DB.GetSubmission(ctx, subID); err == nil && sub != nil {
-		note := fmt.Sprintf("Rejected by %s.", interactionActorLabel(i))
-		h.updateReviewCard(s, i, *sub, note, true)
+	sub, err := h.DB.GetSubmission(ctx, subID)
+	if err != nil || sub == nil {
+		h.editText(s, i, fmt.Sprintf("Rejected submission #%d.", subID))
+		return
 	}
 
+	note := fmt.Sprintf("Rejected by %s.", interactionActorLabel(i))
+	h.updateReviewCard(s, i, *sub, note, true)
 	h.editText(s, i, fmt.Sprintf("Rejected submission #%d.", subID))
+	h.notifySubmitter(s, *sub, false)
 }
