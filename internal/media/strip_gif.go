@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 )
@@ -22,10 +23,10 @@ var gifLoopForever = []byte{
 
 // stripGIF rewrites a GIF without decoding pixels: a GIF89a header, the
 // original screen descriptor and global colour table, a NETSCAPE2.0 loop-
-// forever block, then every block except comments and application extensions
-// (which drops XMP and any old loop block). Frames are counted from image
-// descriptors to enforce the animation limits. A missing trailer at a block
-// boundary is tolerated; anything after the trailer is dropped.
+// forever block, then every block keepGIFExtension allows (dropping comments,
+// XMP and any old loop block but keeping an ICC profile). Frames are counted
+// from image descriptors to enforce the animation limits. A missing trailer
+// at a block boundary is tolerated; anything after the trailer is dropped.
 func stripGIF(data []byte) ([]byte, error) {
 	if len(data) < 13 {
 		return nil, errTruncated
@@ -66,18 +67,17 @@ func stripGIF(data []byte) ([]byte, error) {
 }
 
 // gifBlockEnd measures the extension or image block starting at pos and says
-// whether to keep it and whether it is a frame. Comment (0xFE) and
-// application (0xFF) extensions are dropped; graphic control and plain text
-// extensions are kept as rendering data.
+// whether to keep it (see keepGIFExtension) and whether it is a frame.
 func gifBlockEnd(data []byte, pos int) (end int, keep, isFrame bool, err error) {
 	switch data[pos] {
 	case gifExtension:
 		if pos+2 > len(data) {
 			return 0, false, false, errTruncated
 		}
-		label := data[pos+1]
-		end, err = skipGIFSubBlocks(data, pos+2)
-		return end, label != gifComment && label != gifAppLabel, false, err
+		if end, err = skipGIFSubBlocks(data, pos+2); err != nil {
+			return 0, false, false, err
+		}
+		return end, keepGIFExtension(data[pos+1 : end]), false, nil
 	case gifDescriptor:
 		if pos+11 > len(data) {
 			return 0, false, false, errTruncated
@@ -89,6 +89,21 @@ func gifBlockEnd(data []byte, pos int) (end int, keep, isFrame bool, err error) 
 	default:
 		return 0, false, false, fmt.Errorf("%w: unknown GIF block 0x%02X", ErrInvalidImage, data[pos])
 	}
+}
+
+// keepGIFExtension gets an extension from its label byte on. Graphic control
+// and plain text extensions are rendering data and stay; comments go; of the
+// application extensions only the ICC colour profile (ICCRGBG1) stays, since
+// colour data is kept for every format. XMP and old loop blocks go.
+func keepGIFExtension(ext []byte) bool {
+	switch ext[0] {
+	case gifComment:
+		return false
+	case gifAppLabel:
+		return bytes.HasPrefix(ext[1:], []byte("\x0BICCRGBG1"))
+	}
+
+	return true
 }
 
 // skipGIFSubBlocks walks length-prefixed sub-blocks from pos and returns the

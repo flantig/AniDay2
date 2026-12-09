@@ -123,3 +123,26 @@ func TestStripGIFAnimationLimits(t *testing.T) {
 		}
 	}
 }
+
+// TestStripGIFKeepsICCProfile adds an ICCRGBG1 application extension next to
+// the XMP one: the colour profile must survive, XMP must not, and the result
+// must still decode and strip idempotently.
+func TestStripGIFKeepsICCProfile(t *testing.T) {
+	src, _ := taggedGIF(t, 0)
+	icc := append([]byte{gifExtension, gifAppLabel, 11}, "ICCRGBG1012"...)
+	icc = append(append(append(icc, 12), "FAKE-PROFILE"...), 0)
+	at := bytes.Index(src, []byte("XMP DataXMP")) - 3
+	src = append(append(append([]byte{}, src[:at]...), icc...), src[at:]...)
+
+	out, err := StripMetadata(context.Background(), src)
+	if err != nil {
+		t.Fatalf("StripMetadata: %v", err)
+	}
+	if !bytes.Contains(out, icc) || bytes.Contains(out, []byte("SECRET-XMP")) {
+		t.Fatalf("want ICC block kept and XMP dropped")
+	}
+	if _, err := gif.DecodeAll(bytes.NewReader(out)); err != nil {
+		t.Fatalf("DecodeAll: %v", err)
+	}
+	assertStripInvariants(t, out)
+}

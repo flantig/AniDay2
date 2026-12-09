@@ -27,18 +27,16 @@ type ImageInfo struct {
 	ContentType string
 }
 
-// AnalyzeImage rejects animated WebP with ErrAnimatedWebP, then checks the
-// header dimensions against submitapi.MaxImagePixels (40M) and MaxImageSide
-// before a full decode to guard against decompression bombs. It decodes the
-// first frame only (GIF and APNG included) and computes raw-byte SHA-256 and a
-// 9x8 area-averaged dHash. PHashHex is stored as 16 lowercase hex chars to
-// stay bit-compatible with aniday-backfill and avoid SQLite int64 overflow.
+// AnalyzeImage expects StripMetadata output; stripWebP already rejects
+// animated WebP on every path. It checks the header dimensions against
+// submitapi.MaxImagePixels (40M) and MaxImageSide before a full decode to
+// guard against decompression bombs, decodes the first frame only (GIF and
+// APNG included) and computes raw-byte SHA-256 and a 9x8 area-averaged dHash.
+// PHashHex is 16 lowercase hex chars, bit-compatible with aniday-backfill and
+// safe from SQLite int64 overflow.
 func AnalyzeImage(data []byte) (ImageInfo, error) {
 	if len(data) == 0 {
 		return ImageInfo{}, errors.New("media: empty image data")
-	}
-	if isAnimatedWebP(data) {
-		return ImageInfo{}, ErrAnimatedWebP
 	}
 
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))

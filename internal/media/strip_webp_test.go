@@ -69,9 +69,6 @@ func TestAnimatedWebPRejected(t *testing.T) {
 		if _, err := StripMetadata(context.Background(), src); !errors.Is(err, ErrAnimatedWebP) {
 			t.Fatalf("%s: StripMetadata err = %v", name, err)
 		}
-		if _, err := AnalyzeImage(src); !errors.Is(err, ErrAnimatedWebP) {
-			t.Fatalf("%s: AnalyzeImage err = %v", name, err)
-		}
 	}
 
 	if _, err := StripMetadata(context.Background(), minimalLosslessWebP); err != nil {

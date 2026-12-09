@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -91,5 +92,22 @@ func TestStripPNGKeepsColourHDRAndOrientationOnly(t *testing.T) {
 	noOrient, err := StripMetadata(context.Background(), taggedPNG(t, 1))
 	if err != nil || bytes.Contains(noOrient, []byte("eXIf")) {
 		t.Fatalf("orientation 1 should drop eXIf entirely (err=%v)", err)
+	}
+}
+
+func TestPNGChunkCap(t *testing.T) {
+	build := func(total int) []byte {
+		out := appendPNGChunk([]byte(pngSignature), "IHDR", make([]byte, 13))
+		for range total - 2 {
+			out = appendPNGChunk(out, "tEXt", nil)
+		}
+		return appendPNGChunk(out, "IEND", nil)
+	}
+
+	if chunks, err := pngChunks(build(maxPNGChunks)); err != nil || len(chunks) != maxPNGChunks {
+		t.Fatalf("%d chunks: got %d, %v", maxPNGChunks, len(chunks), err)
+	}
+	if _, err := StripMetadata(context.Background(), build(maxPNGChunks+1)); !errors.Is(err, ErrInvalidImage) {
+		t.Fatalf("%d chunks: err = %v, want ErrInvalidImage", maxPNGChunks+1, err)
 	}
 }

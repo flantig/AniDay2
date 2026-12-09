@@ -21,7 +21,8 @@ var (
 
 // StripMetadata normalizes uploaded bytes before hashing, dispatching on magic
 // bytes. JPEG, PNG and WebP keep only decoding and colour data plus a minimal
-// EXIF Orientation; GIF drops comments and app extensions and loops forever.
+// EXIF Orientation; GIF drops comments and app extensions other than an ICC
+// profile, and loops forever.
 // APNG with 2+ frames is fully decoded and re-encoded as a looping GIF, the
 // only branch that touches pixels, so callers should hold the decode
 // semaphore. Only that branch watches ctx, once per frame and pass, and

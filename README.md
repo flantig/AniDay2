@@ -34,6 +34,7 @@ Pure-Go Discord bot for browsing, moderating community submissions, and automati
     │   ├── subscriptions.go     # Per-guild auto and NSFW subscription queries
     │   ├── submissions.go       # Atomic pending submission creation and queries
     │   ├── submissions_decide.go# Pending update, approve, reject, and cleanup queries
+    │   ├── submission_codec.go  # Submission row scanning, column list, and unique-error mapping
     │   ├── anilist_cache.go     # Shared SQLite AniList cache (id and title keys)
     │   ├── storage.go           # BlobStore interface and LocalStore with R2 failover
     │   ├── r2_guard.go          # SQLite-backed 70% R2 budget guard

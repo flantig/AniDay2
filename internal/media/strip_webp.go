@@ -51,19 +51,6 @@ func webpChunks(data []byte) ([]riffChunk, error) {
 	return chunks, nil
 }
 
-// isAnimatedWebP reports whether data is a WebP whose VP8X header sets the
-// animation flag or that carries ANIM or ANMF chunks. Malformed RIFF data
-// reports false and is left to the decoder to reject.
-func isAnimatedWebP(data []byte) bool {
-	if !isWebP(data) {
-		return false
-	}
-
-	chunks, err := webpChunks(data)
-
-	return err == nil && webpAnimated(chunks)
-}
-
 // webpAnimated checks the VP8X animation flag and the ANIM and ANMF chunks.
 func webpAnimated(chunks []riffChunk) bool {
 	for _, c := range chunks {

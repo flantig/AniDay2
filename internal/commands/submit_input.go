@@ -28,6 +28,7 @@ type validatedSubmit struct {
 // Discord CDN URL) before deferring or downloading. Every other rule lives
 // in SubmitImage; handleSubmit only pre-runs checkSubmitter.
 func (h *Handler) validateSubmitInput(i *discordgo.InteractionCreate) (validatedSubmit, string) {
+	// SubmitImage repeats this; checking here answers at once, before deferring.
 	if strings.TrimSpace(h.ReviewChannelID) == "" {
 		return validatedSubmit{}, submitMessage(submitapi.StatusDisabled, "", 0)
 	}

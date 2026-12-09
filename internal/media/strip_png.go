@@ -10,6 +10,11 @@ import (
 
 const pngSignature = "\x89PNG\r\n\x1a\n"
 
+// maxPNGChunks caps how many chunks pngChunks will slice, so a file packed
+// with empty chunks cannot grow the chunk list without bound. A legitimate
+// 8 MiB APNG with 300 frames split into 8 KiB data chunks stays far below.
+const maxPNGChunks = 10_000
+
 // pngKeep lists the chunks a stripped still PNG keeps: decoding data plus the
 // colour chunks, HDR cICP, mDCv and cLLi included. Everything else (text,
 // eXIf, tIME, pHYs, private chunks and stray APNG chunks) is dropped.
@@ -27,7 +32,8 @@ type pngChunk struct {
 
 // pngChunks splits a PNG after its signature into chunks, slicing data without
 // copying. It requires IHDR first and stops at IEND, so trailing bytes are
-// ignored; a missing IEND or a chunk running past the end is truncation.
+// ignored; a missing IEND or a chunk running past the end is truncation, and
+// more than maxPNGChunks chunks is ErrInvalidImage.
 // CRCs are not checked here; image/png verifies those it decodes.
 func pngChunks(data []byte) ([]pngChunk, error) {
 	var chunks []pngChunk
@@ -47,6 +53,9 @@ func pngChunks(data []byte) ([]pngChunk, error) {
 			typ:  string(data[pos+4 : pos+8]),
 			data: data[pos+8 : end-4],
 			raw:  data[pos:end],
+		}
+		if len(chunks) == maxPNGChunks {
+			return nil, fmt.Errorf("%w: more than %d PNG chunks", ErrInvalidImage, maxPNGChunks)
 		}
 		if len(chunks) == 0 && c.typ != "IHDR" {
 			return nil, fmt.Errorf("%w: PNG does not start with IHDR", ErrInvalidImage)
