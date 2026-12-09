@@ -245,3 +245,51 @@ func TestSweepOrphanedSubmissions(t *testing.T) {
 		t.Fatalf("left %d rows and %d files", len(pending), sh.pendingFiles(t))
 	}
 }
+
+// TestDailyLimitAcrossDSTChanges walks the one-per-day boundary over the
+// 23-hour spring-forward day and the 25-hour fall-back day in New York: the
+// slot follows the local calendar date, not 24-hour spans.
+func TestDailyLimitAcrossDSTChanges(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation: %v", err)
+	}
+
+	for _, day := range []time.Time{
+		time.Date(2026, time.March, 8, 0, 0, 0, 0, loc),
+		time.Date(2026, time.November, 1, 0, 0, 0, 0, loc),
+	} {
+		sh := newSubmitHarness(t)
+		sh.h.Location = loc
+		var now time.Time
+		sh.h.Now = func() time.Time { return now }
+
+		steps := []struct {
+			at      time.Time
+			dayKey  string
+			want    string
+			wantDay string
+		}{
+			{day.Add(-time.Second), "01-01", submitapi.StatusOK, day.AddDate(0, 0, -1).Format("2006-01-02")},
+			{day, "01-02", submitapi.StatusOK, day.Format("2006-01-02")},
+			{day.AddDate(0, 0, 1).Add(-time.Second), "01-03", submitapi.StatusDailyLimit, ""},
+			{day.AddDate(0, 0, 1), "01-03", submitapi.StatusOK, day.AddDate(0, 0, 1).Format("2006-01-02")},
+		}
+		for _, st := range steps {
+			now = st.at
+			res := sh.h.SubmitImage(context.Background(), serviceInput(charPNG(t), st.dayKey))
+			if res.Status != st.want {
+				t.Fatalf("%s: status %q, want %q", st.at, res.Status, st.want)
+			}
+			if st.wantDay == "" {
+				continue
+			}
+			if sub, _ := sh.db.GetSubmission(context.Background(), res.SubmissionID); sub == nil || sub.SubmitDay != st.wantDay {
+				t.Fatalf("%s: stored submit_day %+v, want %s", st.at, sub, st.wantDay)
+			}
+		}
+		if hours := day.AddDate(0, 0, 1).Sub(day).Hours(); hours == 24 {
+			t.Fatalf("%s is not a DST transition day", day.Format("2006-01-02"))
+		}
+	}
+}
