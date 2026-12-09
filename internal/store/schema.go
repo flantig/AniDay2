@@ -33,11 +33,13 @@ CREATE TABLE IF NOT EXISTS entries (
 	episodes INTEGER NOT NULL DEFAULT 0,
 	chapters INTEGER NOT NULL DEFAULT 0,
 	method TEXT NOT NULL DEFAULT 'fallback',
+	variant TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
 	UNIQUE(day_key, sha256)
 );
 
 CREATE INDEX IF NOT EXISTS idx_entries_day_key ON entries(day_key);
+CREATE INDEX IF NOT EXISTS idx_entries_anilist_id ON entries(anilist_id) WHERE anilist_id > 0;
 
 CREATE TABLE IF NOT EXISTS guild_subscriptions (
 	guild_id TEXT PRIMARY KEY,
@@ -52,6 +54,12 @@ CREATE TABLE IF NOT EXISTS guild_subscriptions (
 CREATE TABLE IF NOT EXISTS anilist_cache (
 	lookup_key TEXT PRIMARY KEY,
 	media_json TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS anilist_search_cache (
+	query_key TEXT PRIMARY KEY,
+	items_json TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
 
@@ -121,7 +129,7 @@ func applySchema(sqlDB *sql.DB) error {
 		return err
 	}
 
-	if err := migrateEntriesWeekday(sqlDB); err != nil {
+	if err := migrateEntries(sqlDB); err != nil {
 		return err
 	}
 

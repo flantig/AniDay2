@@ -18,6 +18,9 @@ var (
 type graphQLResponse struct {
 	Data struct {
 		Media *wireMedia `json:"Media"`
+		Page  *struct {
+			Media []wireMedia `json:"media"`
+		} `json:"Page"`
 	} `json:"data"`
 	Errors []struct {
 		Message string `json:"message"`
@@ -35,7 +38,10 @@ type wireMedia struct {
 	Episodes     int      `json:"episodes"`
 	Chapters     int      `json:"chapters"`
 	Description  string   `json:"description"`
-	Title        struct {
+	CoverImage   struct {
+		Large string `json:"large"`
+	} `json:"coverImage"`
+	Title struct {
 		UserPreferred string `json:"userPreferred"`
 		English       string `json:"english"`
 		Romaji        string `json:"romaji"`
@@ -59,6 +65,7 @@ func convertWireMedia(w *wireMedia) *models.AniListMedia {
 		Episodes:     w.Episodes,
 		Chapters:     w.Chapters,
 		IsAdult:      w.IsAdult,
+		CoverURL:     strings.TrimSpace(w.CoverImage.Large),
 	}
 }
 

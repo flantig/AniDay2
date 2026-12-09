@@ -46,6 +46,7 @@ type Entry struct {
 	Episodes        int
 	Chapters        int
 	Method          string
+	Variant         string
 	CreatedAt       time.Time
 }
 
@@ -102,6 +103,7 @@ type AniListMedia struct {
 	Episodes     int      `json:"episodes"`
 	Chapters     int      `json:"chapters"`
 	IsAdult      bool     `json:"is_adult"`
+	CoverURL     string   `json:"cover_url,omitempty"`
 }
 
 type R2UsageStatus struct {

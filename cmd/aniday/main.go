@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log"
-	"net"
 	"os"
 	"os/signal"
 	"sync"
@@ -14,7 +13,6 @@ import (
 	"github.com/flantig/AniDay2/internal/anilist"
 	"github.com/flantig/AniDay2/internal/commands"
 	"github.com/flantig/AniDay2/internal/events"
-	"github.com/flantig/AniDay2/internal/intapi"
 	"github.com/flantig/AniDay2/internal/store"
 )
 
@@ -129,36 +127,10 @@ func main() {
 	}
 
 	if cfg.internalAddr != "" {
-		startInternalAPI(ctx, &wg, cfg, cmdHandler, logger)
+		startInternalAPI(ctx, &wg, cfg, cmdHandler, anilistClient, logger)
 	}
 
 	<-ctx.Done()
 	logger.Println("shutting down...")
 	wg.Wait()
-}
-
-// startInternalAPI binds the internal submit API synchronously, so a bad or
-// busy ANIDAY_INTERNAL_ADDR stops startup, then serves it in a goroutine
-// tracked by wg until ctx ends and in-flight submissions drain.
-func startInternalAPI(
-	ctx context.Context,
-	wg *sync.WaitGroup,
-	cfg config,
-	h *commands.Handler,
-	logger *log.Logger,
-) {
-	ln, err := net.Listen("tcp", cfg.internalAddr)
-	if err != nil {
-		logger.Fatalf("listen internal submit API on %q: %v", cfg.internalAddr, err)
-	}
-	srv := intapi.NewServer(cfg.internalAddr, cfg.internalSecret, h, logger)
-	logger.Printf("internal submit API listening on %s", ln.Addr())
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if err := intapi.Serve(ctx, srv, ln); err != nil {
-			logger.Printf("internal submit API stopped: %v", err)
-		}
-	}()
 }

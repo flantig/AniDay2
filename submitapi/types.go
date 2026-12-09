@@ -1,13 +1,14 @@
 // Package submitapi is the public, stdlib-only contract between the AniDay bot's
-// internal submit endpoint and the Pelican House web front end: the request
-// metadata, the single outcome enum, the shared size limits and the HMAC
+// internal HTTP API and the Pelican House web front end: the submission and
+// archive DTOs, the single submit outcome enum, shared size limits, and HMAC
 // request signing in sign.go.
 package submitapi
 
-// Request headers carrying the signature produced by Sign.
+// Request headers used to authenticate web calls to the internal HTTP API.
 const (
-	HeaderTimestamp = "X-Submit-Timestamp"
-	HeaderSignature = "X-Submit-Signature"
+	HeaderTimestamp      = "X-Submit-Timestamp"
+	HeaderSignature      = "X-Submit-Signature"
+	HeaderInternalSecret = "X-Internal-Secret"
 )
 
 // Result.Status values. This is the only outcome enum: every submit path maps
@@ -53,6 +54,7 @@ type Meta struct {
 	DayKey        string `json:"day_key"`
 	Title         string `json:"title"`
 	MediaType     string `json:"media_type"`
+	AniListID     int    `json:"anilist_id,omitempty"`
 	NSFW          bool   `json:"nsfw"`
 }
 

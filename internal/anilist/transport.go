@@ -16,33 +16,45 @@ import (
 
 const (
 	mediaFields = `
-		id
-		type
-		siteUrl
-		isAdult
-		averageScore
-		genres
-		episodes
-		chapters
+		id type siteUrl isAdult averageScore genres episodes chapters
 		description(asHtml: false)
-		title {
-			userPreferred
-			english
-			romaji
-		}
+		coverImage { large }
+		title { userPreferred english romaji }
 	`
 	queryByID    = `query ($id: Int) { Media(id: $id) {` + mediaFields + `} }`
 	queryByTitle = `query ($search: String, $type: MediaType) { Media(search: $search, type: $type) {` + mediaFields + `} }`
 )
 
-// executeQuery sends a GraphQL request through the shared pacer and retries
-// transient failures (network errors, HTTP 429, 5xx) using server rate-limit
-// headers or clamped exponential backoff.
+// executeQuery fetches a single Media payload via executeRaw, returning
+// (nil, nil) on HTTP or GraphQL 404 misses.
 func (c *Client) executeQuery(
 	ctx context.Context,
 	query string,
 	vars map[string]any,
 ) (*models.AniListMedia, error) {
+	parsed, err := c.executeRaw(ctx, query, vars)
+	if err != nil || parsed == nil {
+		return nil, err
+	}
+
+	if parsed.Data.Media == nil {
+		if len(parsed.Errors) > 0 && parsed.Errors[0].Status != http.StatusNotFound {
+			return nil, fmt.Errorf("anilist: graphql error: %s", parsed.Errors[0].Message)
+		}
+		return nil, nil
+	}
+
+	return convertWireMedia(parsed.Data.Media), nil
+}
+
+// executeRaw sends a GraphQL request through the shared pacer and retries
+// transient failures (network errors, HTTP 429, 5xx) using server rate-limit
+// headers or clamped exponential backoff.
+func (c *Client) executeRaw(
+	ctx context.Context,
+	query string,
+	vars map[string]any,
+) (*graphQLResponse, error) {
 	bodyBytes, err := json.Marshal(map[string]any{
 		"query":     query,
 		"variables": vars,
@@ -57,16 +69,15 @@ func (c *Client) executeQuery(
 			return nil, err
 		}
 
-		media, wait, retryable, err := c.doOnce(ctx, bodyBytes)
+		parsed, wait, retryable, err := c.doOnce(ctx, bodyBytes)
 		if err == nil {
-			return media, nil
+			return parsed, nil
 		}
 
 		lastErr = err
 		if !retryable || attempt == c.maxRetries {
 			return nil, lastErr
 		}
-
 		if wait <= 0 {
 			wait = clampWait(c.baseBackoff << attempt)
 		}
@@ -79,12 +90,11 @@ func (c *Client) executeQuery(
 }
 
 // doOnce executes a single AniList POST, proactively defers the pacer on low
-// rate-limit headers, and classifies retryability. HTTP 404 and GraphQL 404
-// null-media responses return (nil, 0, false, nil).
+// rate-limit headers, and classifies retryability. HTTP 404 returns nil without error.
 func (c *Client) doOnce(
 	ctx context.Context,
 	bodyBytes []byte,
-) (*models.AniListMedia, time.Duration, bool, error) {
+) (*graphQLResponse, time.Duration, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, 0, false, err
@@ -111,8 +121,7 @@ func (c *Client) doOnce(
 		return nil, 0, false, nil
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-		wait := parseRateLimitWait(resp.Header, time.Now())
-		return nil, wait, true, fmt.Errorf("anilist: HTTP %d", resp.StatusCode)
+		return nil, parseRateLimitWait(resp.Header, time.Now()), true, fmt.Errorf("anilist: HTTP %d", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, 0, false, fmt.Errorf("anilist: HTTP %d", resp.StatusCode)
@@ -123,14 +132,7 @@ func (c *Client) doOnce(
 		return nil, 0, false, fmt.Errorf("anilist: decode response: %w", err)
 	}
 
-	if parsed.Data.Media == nil {
-		if len(parsed.Errors) > 0 && parsed.Errors[0].Status != http.StatusNotFound {
-			return nil, 0, false, fmt.Errorf("anilist: graphql error: %s", parsed.Errors[0].Message)
-		}
-		return nil, 0, false, nil
-	}
-
-	return convertWireMedia(parsed.Data.Media), 0, false, nil
+	return &parsed, 0, false, nil
 }
 
 func (c *Client) noteRateLimitHeaders(h http.Header) {
@@ -138,11 +140,9 @@ func (c *Client) noteRateLimitHeaders(h http.Header) {
 	if remStr == "" {
 		return
 	}
-	rem, err := strconv.Atoi(remStr)
-	if err != nil || rem > 1 {
+	if rem, err := strconv.Atoi(remStr); err != nil || rem > 1 {
 		return
 	}
-
 	if wait := parseRateLimitWait(h, time.Now()); wait > 0 {
 		c.pacer.deferUntil(time.Now().Add(wait))
 	}

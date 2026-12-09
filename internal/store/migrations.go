@@ -17,27 +17,34 @@ func migrateGuildSubscriptions(sqlDB *sql.DB) error {
 	)
 }
 
-// migrateEntriesWeekday adds the nullable weekday column (0=Sunday..6=Saturday)
-// to pre-existing entries tables and ensures the partial recurrence index exists
-// on both fresh and migrated databases.
-func migrateEntriesWeekday(sqlDB *sql.DB) error {
-	err := addColumnIfMissing(
-		sqlDB,
-		"entries",
-		"weekday",
-		`ALTER TABLE entries ADD COLUMN weekday INTEGER`,
-	)
-	if err != nil {
-		return err
+// migrateEntries adds weekday and variant columns to pre-existing entries
+// tables and ensures the recurrence and anilist_id partial indexes exist on
+// both fresh and migrated databases.
+func migrateEntries(sqlDB *sql.DB) error {
+	columns := []struct{ name, ddl string }{
+		{"weekday", `ALTER TABLE entries ADD COLUMN weekday INTEGER`},
+		{"variant", `ALTER TABLE entries ADD COLUMN variant TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, c := range columns {
+		if err := addColumnIfMissing(sqlDB, "entries", c.name, c.ddl); err != nil {
+			return err
+		}
 	}
 
-	_, err = sqlDB.Exec(
-		`CREATE INDEX IF NOT EXISTS idx_entries_weekday_day
-		ON entries(weekday, day)
-		WHERE weekday IS NOT NULL`,
-	)
-	if err != nil {
-		return fmt.Errorf("store: create idx_entries_weekday_day: %w", err)
+	indexes := []struct{ name, ddl string }{
+		{
+			"idx_entries_weekday_day",
+			`CREATE INDEX IF NOT EXISTS idx_entries_weekday_day ON entries(weekday, day) WHERE weekday IS NOT NULL`,
+		},
+		{
+			"idx_entries_anilist_id",
+			`CREATE INDEX IF NOT EXISTS idx_entries_anilist_id ON entries(anilist_id) WHERE anilist_id > 0`,
+		},
+	}
+	for _, idx := range indexes {
+		if _, err := sqlDB.Exec(idx.ddl); err != nil {
+			return fmt.Errorf("store: create %s: %w", idx.name, err)
+		}
 	}
 
 	return nil

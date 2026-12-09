@@ -61,3 +61,13 @@ func (db *DB) PutAniListCache(ctx context.Context, lookupKey string, media model
 
 	return nil
 }
+
+// DeleteAniListCache removes a cached AniListMedia record by lookupKey so a
+// legacy row missing newer fields (such as cover_url) can be re-fetched cleanly.
+func (db *DB) DeleteAniListCache(ctx context.Context, lookupKey string) error {
+	if _, err := db.sql.ExecContext(ctx, `DELETE FROM anilist_cache WHERE lookup_key = ?`, lookupKey); err != nil {
+		return fmt.Errorf("store: delete anilist cache: %w", err)
+	}
+
+	return nil
+}

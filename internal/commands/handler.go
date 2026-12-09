@@ -18,6 +18,10 @@ type AniListClient interface {
 	LookupByTitle(ctx context.Context, title, mediaType string) (*models.AniListMedia, error)
 }
 
+// ReviewPoster posts a review card to a channel. It is a closure rather than
+// a session method value because ChannelMessageSendComplex is variadic.
+type ReviewPoster func(channelID string, msg *discordgo.MessageSend) (*discordgo.Message, error)
+
 type Handler struct {
 	DB              *store.DB
 	Blobs           store.BlobStore

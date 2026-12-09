@@ -1,40 +1,104 @@
 // Package intapi is the bot's internal HTTP API for the Pelican House web
-// front end. It only decodes, authenticates and encodes; every submit rule
-// lives in commands.Handler.SubmitImage.
+// front end, exposing HMAC-signed community submissions alongside secret-gated
+// archive, image, AniList search, and cover proxy endpoints.
 package intapi
 
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/flantig/AniDay2/internal/commands"
+	"github.com/flantig/AniDay2/internal/models"
+	"github.com/flantig/AniDay2/internal/store"
 )
 
 const (
-	// SubmitPath is the only route; the web signs and POSTs multipart here.
 	SubmitPath = "/internal/v1/submissions"
+	DaysPath   = "/internal/v1/days"
+	ImagesPath = "/internal/v1/images"
+	SearchPath = "/internal/v1/anilist/search"
+	CoverPath  = "/internal/v1/anilist/cover"
 
-	// readTimeout caps reading a request; a request that arrived just before
-	// shutdown may still be reading, then runs SubmitImage, so the graceful
-	// wait covers both (70 s with today's values).
 	readTimeout     = 20 * time.Second
 	shutdownTimeout = readTimeout + commands.MaxSubmitDuration
+	coverTimeout    = 10 * time.Second
 )
 
-// NewServer builds the internal API server with the timeouts from the plan:
-// bot work is capped at 45 s inside SubmitImage, so a 55 s write timeout
-// always leaves room to send the result. secret must be the same bytes the
-// web passes to submitapi.Sign.
-func NewServer(addr string, secret []byte, h *commands.Handler, logger *log.Logger) *http.Server {
+// SearchClient defines the AniList lookups used by search and cover handlers.
+type SearchClient interface {
+	LookupByID(ctx context.Context, id int) (*models.AniListMedia, error)
+	SearchPage(ctx context.Context, query string) ([]models.AniListMedia, error)
+}
+
+// Config wires dependencies for the internal HTTP server.
+type Config struct {
+	Addr           string
+	Secret         []byte
+	Submitter      *commands.Handler
+	Store          *store.DB
+	Blobs          store.BlobStore
+	AniList        SearchClient
+	CoverDir       string
+	CoverTransport http.RoundTripper
+	Location       *time.Location
+	Now            func() time.Time
+	Logger         *log.Logger
+}
+
+type apiHandler struct {
+	store     *store.DB
+	blobs     store.BlobStore
+	anilist   SearchClient
+	coverDir  string
+	coverHTTP *http.Client
+	location  *time.Location
+	now       func() time.Time
+	log       *log.Logger
+}
+
+// NewServer constructs the internal HTTP API server with timeouts sized so
+// SubmitImage's 45s cap finishes well inside the 55s WriteTimeout.
+func NewServer(cfg Config) *http.Server {
+	logger := cfg.Logger
+	if logger == nil {
+		logger = log.New(io.Discard, "", 0)
+	}
+	loc := cfg.Location
+	if loc == nil {
+		loc, _ = time.LoadLocation("America/New_York")
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	api := &apiHandler{
+		store:     cfg.Store,
+		blobs:     cfg.Blobs,
+		anilist:   cfg.AniList,
+		coverDir:  cfg.CoverDir,
+		coverHTTP: newCoverHTTPClient(cfg.CoverTransport),
+		location:  loc,
+		now:       nowFn,
+		log:       logger,
+	}
+
 	mux := http.NewServeMux()
-	mux.Handle("POST "+SubmitPath, &submitHandler{secret: secret, h: h, log: logger})
+	mux.Handle("POST "+SubmitPath, &submitHandler{secret: cfg.Secret, h: cfg.Submitter, log: logger})
+	mux.Handle("GET "+DaysPath, requireSecret(cfg.Secret, logger, api.handleListDays))
+	mux.Handle("GET "+DaysPath+"/{dayKey}", requireSecret(cfg.Secret, logger, api.handleDayEntries))
+	mux.Handle("GET "+ImagesPath+"/{entryID}", requireSecret(cfg.Secret, logger, api.handleEntryImage))
+	mux.Handle("GET "+SearchPath, requireSecret(cfg.Secret, logger, api.handleAniListSearch))
+	mux.Handle("GET "+CoverPath+"/{anilistID}", requireSecret(cfg.Secret, logger, api.handleAniListCover))
 
 	return &http.Server{
-		Addr:              addr,
+		Addr:              cfg.Addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       readTimeout,
@@ -46,8 +110,7 @@ func NewServer(addr string, secret []byte, h *commands.Handler, logger *log.Logg
 }
 
 // Serve runs srv on ln until ctx ends, then shuts down gracefully, giving
-// in-flight submissions up to shutdownTimeout to finish. It returns nil on
-// a clean shutdown and the serve error otherwise.
+// in-flight requests up to shutdownTimeout to finish.
 func Serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()

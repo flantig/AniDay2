@@ -1,9 +1,11 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -119,4 +121,20 @@ func (h *Handler) handleReject(s *discordgo.Session, i *discordgo.InteractionCre
 	h.updateReviewCard(s, i, *sub, note, true)
 	h.editText(s, i, fmt.Sprintf("Rejected submission #%d.", subID))
 	h.notifySubmitter(s, *sub, false)
+}
+
+// reviewCardMessage builds the moderator review card: the review embed, the
+// action row, and the staged image attached under its pending key basename.
+func reviewCardMessage(sub models.Submission, img []byte, contentType string) *discordgo.MessageSend {
+	return &discordgo.MessageSend{
+		Embeds:     []*discordgo.MessageEmbed{helpers.BuildReviewEmbed(sub, "")},
+		Components: []discordgo.MessageComponent{helpers.BuildReviewRow(sub.ID, false)},
+		Files: []*discordgo.File{
+			{
+				Name:        path.Base(sub.PendingKey),
+				ContentType: contentType,
+				Reader:      bytes.NewReader(img),
+			},
+		},
+	}
 }

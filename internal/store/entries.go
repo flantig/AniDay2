@@ -14,7 +14,7 @@ const entrySelectCols = `
 	id, month, day, day_key, weekday, gallery_index, storage_key, sha256, phash,
 	width, height, is_nsfw, source_post_id, source_permalink, source_author,
 	source_url, title, media_type, anilist_id, anilist_url, description,
-	score, genres_json, episodes, chapters, method, created_at
+	score, genres_json, episodes, chapters, method, variant, created_at
 `
 
 type rowScanner interface {
@@ -80,7 +80,7 @@ func scanEntry(s rowScanner) (models.Entry, error) {
 		&e.StorageKey, &e.SHA256, &e.PHash, &e.Width, &e.Height, &isNSFW,
 		&e.SourcePostID, &e.SourcePermalink, &e.SourceAuthor, &e.SourceURL,
 		&e.Title, &e.MediaType, &e.AniListID, &e.AniListURL, &e.Description,
-		&e.Score, &genresJSON, &e.Episodes, &e.Chapters, &e.Method, &createdAt,
+		&e.Score, &genresJSON, &e.Episodes, &e.Chapters, &e.Method, &e.Variant, &createdAt,
 	)
 	if err != nil {
 		return models.Entry{}, err
