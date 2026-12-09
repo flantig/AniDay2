@@ -164,7 +164,7 @@ func TestEntriesFilteringRandomAndIndex(t *testing.T) {
 	id2 := insertTestEntry(t, db, "12-08", "sha-2", "NSFW Second", true)
 	id3 := insertTestEntry(t, db, "12-08", "sha-3", "SFW Third", false)
 
-	sfwEntries, err := db.ListByDayKey(ctx, "12-08", false)
+	sfwEntries, err := db.ListByDayKey(ctx, "12-08", 2026, false)
 	if err != nil {
 		t.Fatalf("ListByDayKey SFW: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestEntriesFilteringRandomAndIndex(t *testing.T) {
 		t.Fatalf("unexpected SFW entries: %+v", sfwEntries)
 	}
 
-	allEntries, err := db.ListByDayKey(ctx, "12-08", true)
+	allEntries, err := db.ListByDayKey(ctx, "12-08", 2026, true)
 	if err != nil {
 		t.Fatalf("ListByDayKey NSFW: %v", err)
 	}
@@ -180,12 +180,12 @@ func TestEntriesFilteringRandomAndIndex(t *testing.T) {
 		t.Fatalf("unexpected all entries: %+v", allEntries)
 	}
 
-	idx, total, err := db.EntryIndexInDay(ctx, id3, "12-08", false)
+	idx, total, err := db.EntryIndexInDay(ctx, id3, "12-08", 2026, false)
 	if err != nil || idx != 1 || total != 2 {
 		t.Fatalf("EntryIndexInDay SFW got (%d,%d,%v) want (1,2,nil)", idx, total, err)
 	}
 
-	idx, total, err = db.EntryIndexInDay(ctx, id3, "12-08", true)
+	idx, total, err = db.EntryIndexInDay(ctx, id3, "12-08", 2026, true)
 	if err != nil || idx != 2 || total != 3 {
 		t.Fatalf("EntryIndexInDay NSFW got (%d,%d,%v) want (2,3,nil)", idx, total, err)
 	}

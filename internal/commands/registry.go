@@ -96,7 +96,7 @@ func Commands() []*discordgo.ApplicationCommand {
 				{
 					Type:        discordgo.ApplicationCommandOptionString,
 					Name:        "media_type",
-					Description: "Optional media type (Anime or Manga)",
+					Description: "Optional media type (Anime, Manga, Game, or Other)",
 					Required:    false,
 					Choices: []*discordgo.ApplicationCommandOptionChoice{
 						{
@@ -106,6 +106,14 @@ func Commands() []*discordgo.ApplicationCommand {
 						{
 							Name:  "Manga",
 							Value: models.MediaTypeManga,
+						},
+						{
+							Name:  "Game",
+							Value: models.MediaTypeGame,
+						},
+						{
+							Name:  "Other",
+							Value: models.MediaTypeOther,
 						},
 					},
 				},

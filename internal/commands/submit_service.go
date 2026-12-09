@@ -100,8 +100,8 @@ func (h *Handler) admitSubmission(ctx context.Context, in SubmitInput) (models.S
 		return models.Submission{}, reject(submitapi.StatusDisabled, "")
 	}
 
-	month, day, err := parseDayKeyParts(in.DayKey)
-	if err != nil {
+	month, day, validDate := helpers.ParseDayKey(in.DayKey)
+	if !validDate {
 		return models.Submission{}, reject(submitapi.StatusInvalidDate, "")
 	}
 	dayLabel := helpers.FormatDayLabel(in.DayKey)
@@ -111,7 +111,7 @@ func (h *Handler) admitSubmission(ctx context.Context, in SubmitInput) (models.S
 		return models.Submission{}, res
 	}
 
-	mediaType, ok := normalizeSubmitMediaType(in.MediaType)
+	mediaType, ok := NormalizeMediaType(in.MediaType)
 	if !ok {
 		mediaType = models.MediaTypeUnknown
 	}

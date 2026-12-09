@@ -55,22 +55,3 @@ func (h *Handler) handleSubmit(s *discordgo.Session, i *discordgo.InteractionCre
 	})
 	h.editText(s, i, res.Message)
 }
-
-// isDuplicateForDay checks both live entries (including NSFW via allowNSFW=true)
-// and pending submissions for dayKey against exact SHA-256 or dHash proximity.
-func (h *Handler) isDuplicateForDay(ctx context.Context, dayKey, sha, phash string) (bool, error) {
-	entries, err := h.DB.ListByDayKey(ctx, dayKey, true)
-	if err != nil {
-		return false, err
-	}
-	if hasDuplicateInEntries(sha, phash, entries) {
-		return true, nil
-	}
-
-	pending, err := h.DB.ListPendingByDayKey(ctx, dayKey)
-	if err != nil {
-		return false, err
-	}
-
-	return hasDuplicateInPending(sha, phash, pending, 0), nil
-}

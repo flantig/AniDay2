@@ -5,6 +5,8 @@ import "time"
 const (
 	MediaTypeAnime   = "ANIME"
 	MediaTypeManga   = "MANGA"
+	MediaTypeGame    = "GAME"
+	MediaTypeOther   = "OTHER"
 	MediaTypeUnknown = "UNKNOWN"
 
 	MethodCommunity = "community"
@@ -22,6 +24,7 @@ type Entry struct {
 	Month           int
 	Day             int
 	DayKey          string
+	Weekday         *int
 	GalleryIndex    int
 	StorageKey      string
 	SHA256          string
