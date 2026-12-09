@@ -113,3 +113,41 @@ func TestParseConfigScheduleSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestParseConfigInternalSubmitAPI(t *testing.T) {
+	secret := strings.Repeat("s", minInternalSecretBytes)
+	cases := []struct {
+		name     string
+		addr     string
+		secret   string
+		wantErr  bool
+		wantAddr string
+	}{
+		{"disabled when address unset", "", "", false, ""},
+		{"secret ignored when address unset", "", "short", false, ""},
+		{"enabled with 32-byte secret", ":8091", secret, false, ":8091"},
+		{"missing secret", ":8091", "", true, ""},
+		{"secret one byte short", ":8091", secret[1:], true, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseConfig(func(key string) string {
+				return map[string]string{
+					"DISCORD_TOKEN":                 "tok",
+					"ANIDAY_INTERNAL_ADDR":          tc.addr,
+					"ANIDAY_INTERNAL_SUBMIT_SECRET": tc.secret,
+				}[key]
+			})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && cfg.internalAddr != tc.wantAddr {
+				t.Fatalf("internalAddr = %q, want %q", cfg.internalAddr, tc.wantAddr)
+			}
+			if err == nil && tc.wantAddr != "" && string(cfg.internalSecret) != tc.secret {
+				t.Fatalf("internalSecret not kept verbatim")
+			}
+		})
+	}
+}

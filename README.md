@@ -50,6 +50,9 @@ Pure-Go Discord bot for browsing, moderating community submissions, and automati
     │   ├── format.go            # Synopsis spoiler sanitization, info formatting, name escaping
     │   ├── review_buttons.go    # Moderation review button codec and action row
     │   └── review_embeds.go     # Moderator review card embed (submitter and source are private here)
+    ├── intapi/
+    │   ├── server.go            # Internal submit API server, timeouts, graceful shutdown
+    │   └── submit.go            # HMAC-verified multipart decode into SubmitImage
     ├── commands/
     │   ├── registry.go          # Slash command definitions for bulk overwrite
     │   ├── daily.go             # /daily, /yesterday, /random, and button handlers
@@ -110,6 +113,16 @@ Without Doppler, AniDay2 optionally loads `ANIDAY_ENV_FILE` (errors if explicitl
 | `ANIDAY_CF_ACCOUNT_ID` | (empty) | Cloudflare account ID for 15-minute R2 GraphQL analytics reconciliation. |
 | `ANIDAY_R2_BUCKET_NAME` | (empty) | R2 bucket name for analytics reconciliation. |
 | `ANIDAY_CF_API_TOKEN` | (empty) | Cloudflare API token with R2 Analytics read access (falls back to `CLOUDFLARE_ANIDAY_R2`). |
+| `ANIDAY_INTERNAL_ADDR` | (empty) | Listen address (e.g. `:8091`) for the internal submit API used by the Pelican House web front end. Empty disables it. Bind it only on an internal network. |
+| `ANIDAY_INTERNAL_SUBMIT_SECRET` | (empty) | Shared HMAC-SHA256 secret (at least 32 bytes, used verbatim) that the web signs requests with. Required when `ANIDAY_INTERNAL_ADDR` is set. |
+
+## Internal Submit API (Pelican House)
+
+When `ANIDAY_INTERNAL_ADDR` is set, the bot serves `POST /internal/v1/submissions` for the Pelican House web front end. It is meant for an internal-only Docker network and is never published.
+
+- **Auth**: `X-Submit-Timestamp` (Unix seconds, within 300 s) and `X-Submit-Signature`, the hex HMAC-SHA256 from `submitapi.Sign` over the raw body using `ANIDAY_INTERNAL_SUBMIT_SECRET`. Bad or stale signatures get 401.
+- **Body**: `multipart/form-data` with a `meta` part (JSON `submitapi.Meta`, at most 4 KiB) and an `image` part (at most 8 MB). Malformed requests get 400; oversize ones get 413.
+- **Result**: every business outcome is HTTP 200 with a JSON `submitapi.Result` (`status`, `message`, `day_label`, `submission_id`). The bot applies the same rules as `/submit` and records the source as `web`, shown as `Source: pelicanhouse.cc` on the review card.
 
 ## Local vs Cloudflare R2 Serving & 70% Budget Guard
 

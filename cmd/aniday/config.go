@@ -32,6 +32,8 @@ type config struct {
 	cfAccountID           string
 	r2BucketName          string
 	cfAPIToken            string
+	internalAddr          string
+	internalSecret        []byte
 }
 
 // loadConfig loads optional env files (ANIDAY_ENV_FILE, or ~/.config/aniday/env
@@ -55,7 +57,8 @@ func loadConfig() (config, error) {
 // parseConfig normalizes DISCORD_TOKEN (stripping an optional "Bot " prefix),
 // loads ANIDAY_TIMEZONE (default "America/New_York", rejecting "Local") and
 // schedule hour/sub-minute delay, applies defaults for data/DB paths and 70% R2
-// budget caps, and falls back ANIDAY_CF_API_TOKEN to CLOUDFLARE_ANIDAY_R2.
+// budget caps, falls back ANIDAY_CF_API_TOKEN to CLOUDFLARE_ANIDAY_R2, and
+// validates the optional internal submit API settings.
 func parseConfig(lookup func(string) string) (config, error) {
 	token := strings.TrimSpace(lookup("DISCORD_TOKEN"))
 	token = strings.TrimSpace(strings.TrimPrefix(token, "Bot "))
@@ -117,6 +120,11 @@ func parseConfig(lookup func(string) string) (config, error) {
 		cfAPIToken = strings.TrimSpace(lookup("CLOUDFLARE_ANIDAY_R2"))
 	}
 
+	internalAddr, internalSecret, err := parseInternalAPI(lookup)
+	if err != nil {
+		return config{}, err
+	}
+
 	return config{
 		token:                 token,
 		dataDir:               dataDir,
@@ -135,6 +143,8 @@ func parseConfig(lookup func(string) string) (config, error) {
 		cfAccountID:           strings.TrimSpace(lookup("ANIDAY_CF_ACCOUNT_ID")),
 		r2BucketName:          strings.TrimSpace(lookup("ANIDAY_R2_BUCKET_NAME")),
 		cfAPIToken:            cfAPIToken,
+		internalAddr:          internalAddr,
+		internalSecret:        internalSecret,
 	}, nil
 }
 
@@ -255,4 +265,29 @@ func parseBoundedInt(raw string, def, min, max int, name string) (int, error) {
 	}
 
 	return val, nil
+}
+
+// minInternalSecretBytes is the shortest accepted HMAC key for the internal
+// submit API (32 random bytes base64-encoded is 44).
+const minInternalSecretBytes = 32
+
+// parseInternalAPI reads ANIDAY_INTERNAL_ADDR (empty disables the internal
+// submit API) and ANIDAY_INTERNAL_SUBMIT_SECRET, which is required and must
+// be at least 32 bytes when the address is set. The secret is used verbatim
+// as the HMAC key, so the web must sign with the identical string.
+func parseInternalAPI(lookup func(string) string) (string, []byte, error) {
+	addr := strings.TrimSpace(lookup("ANIDAY_INTERNAL_ADDR"))
+	if addr == "" {
+		return "", nil, nil
+	}
+
+	secret := strings.TrimSpace(lookup("ANIDAY_INTERNAL_SUBMIT_SECRET"))
+	if len(secret) < minInternalSecretBytes {
+		return "", nil, fmt.Errorf(
+			"ANIDAY_INTERNAL_SUBMIT_SECRET must be at least %d bytes when ANIDAY_INTERNAL_ADDR is set",
+			minInternalSecretBytes,
+		)
+	}
+
+	return addr, []byte(secret), nil
 }
