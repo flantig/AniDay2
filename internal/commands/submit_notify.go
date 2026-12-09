@@ -49,7 +49,7 @@ func submitterNotice(sub models.Submission, approved bool) string {
 	}
 
 	return fmt.Sprintf(
-		"Your AniDay submission #%d for %s was not accepted this time. Thanks for contributing, and feel free to submit another image.",
+		"Your AniDay submission #%d for %s was not accepted this time. Thanks for contributing, and feel free to try again tomorrow.",
 		sub.ID,
 		day,
 	)

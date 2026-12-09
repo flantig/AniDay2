@@ -65,7 +65,7 @@ func TestApproveAndRejectDMTheSubmitter(t *testing.T) {
 		action, wantReply, wantDM string
 	}{
 		{"approve", "Approved submission #1", "Your AniDay submission #1 for December 08 was approved"},
-		{"reject", "Rejected submission #1.", "Your AniDay submission #1 for December 08 was not accepted"},
+		{"reject", "Rejected submission #1.", "Your AniDay submission #1 for December 08 was not accepted this time. Thanks for contributing, and feel free to try again tomorrow."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.action, func(t *testing.T) {
