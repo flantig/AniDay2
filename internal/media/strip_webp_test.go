@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"strings"
 	"testing"
 
 	"golang.org/x/image/webp"
@@ -11,12 +12,7 @@ import (
 
 // riffChunkBytes builds one RIFF chunk with a pad byte after odd payloads.
 func riffChunkBytes(fourCC string, payload []byte) []byte {
-	b := binary.LittleEndian.AppendUint32([]byte(fourCC), uint32(len(payload)))
-	b = append(b, payload...)
-	if len(payload)%2 == 1 {
-		b = append(b, 0)
-	}
-	return b
+	return appendRIFFChunk(nil, fourCC, payload)
 }
 
 func riffFile(chunks ...[]byte) []byte {
@@ -79,5 +75,57 @@ func TestAnimatedWebPRejected(t *testing.T) {
 
 	if _, err := StripMetadata(minimalLosslessWebP); err != nil {
 		t.Fatalf("still WebP rejected: %v", err)
+	}
+}
+
+// webpChunkTypes lists the FourCCs of a WebP's chunks in order.
+func webpChunkTypes(tb testing.TB, data []byte) []string {
+	tb.Helper()
+	chunks, err := webpChunks(data)
+	if err != nil {
+		tb.Fatalf("webpChunks: %v", err)
+	}
+	var types []string
+	for _, c := range chunks {
+		types = append(types, c.fourCC)
+	}
+	return types
+}
+
+func TestStripWebPKeepsMinimalOrientation(t *testing.T) {
+	vp8l := minimalLosslessWebP[12:]
+	exif := func(orient uint16) []byte {
+		return riffChunkBytes("EXIF", append([]byte(exifHeader), exifTIFF(tagOrientation, orient)...))
+	}
+
+	src := riffFile(vp8xChunk(webpFlagEXIF|webpFlagXMP), vp8l, exif(6), riffChunkBytes("XMP ", []byte("SECRET-XMP!")))
+	out, err := StripMetadata(src)
+	if err != nil {
+		t.Fatalf("StripMetadata: %v", err)
+	}
+	if got := strings.Join(webpChunkTypes(t, out), ","); got != "VP8X,VP8L,EXIF" {
+		t.Fatalf("chunks = %s, want VP8X,VP8L,EXIF", got)
+	}
+	if flags := out[20]; flags != webpFlagEXIF {
+		t.Fatalf("VP8X flags = %#x, want EXIF only", flags)
+	}
+	chunks, _ := webpChunks(out)
+	if payload := chunks[2].raw[8:]; len(payload) != 26 || readOrientation(payload) != 6 {
+		t.Fatalf("EXIF not minimal: %d bytes", len(payload))
+	}
+	assertNoSecrets(t, out)
+	assertStripInvariants(t, out)
+	if _, err := webp.Decode(bytes.NewReader(out)); err != nil {
+		t.Fatalf("stripped WebP does not decode: %v", err)
+	}
+
+	upright, err := StripMetadata(riffFile(vp8xChunk(webpFlagEXIF), vp8l, exif(1)))
+	if err != nil || bytes.Contains(upright, []byte("EXIF")) || upright[20] != 0 {
+		t.Fatalf("orientation 1 should drop EXIF and its flag (err=%v)", err)
+	}
+
+	simple, err := StripMetadata(riffFile(vp8l, exif(6)))
+	if err != nil || bytes.Contains(simple, []byte("EXIF")) {
+		t.Fatalf("simple-format WebP cannot carry EXIF (err=%v)", err)
 	}
 }

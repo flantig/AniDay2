@@ -10,11 +10,12 @@ import (
 const pngSignature = "\x89PNG\r\n\x1a\n"
 
 // pngKeep lists the chunks a stripped still PNG keeps: decoding data plus the
-// colour chunks. Everything else (text, eXIf, tIME, pHYs, private chunks and
-// stray APNG chunks) is dropped.
+// colour chunks, HDR cICP, mDCv and cLLi included. Everything else (text,
+// eXIf, tIME, pHYs, private chunks and stray APNG chunks) is dropped.
 var pngKeep = map[string]bool{
 	"IHDR": true, "PLTE": true, "tRNS": true, "IDAT": true, "IEND": true,
 	"iCCP": true, "sRGB": true, "gAMA": true, "cHRM": true, "sBIT": true,
+	"cICP": true, "mDCv": true, "cLLi": true,
 }
 
 type pngChunk struct {

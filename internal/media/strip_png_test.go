@@ -11,7 +11,7 @@ import (
 )
 
 // taggedPNG encodes a paletted image with a transparent entry (PLTE + tRNS)
-// and injects metadata and colour chunks right after IHDR.
+// and injects metadata, colour and HDR colour chunks right after IHDR.
 func taggedPNG(tb testing.TB, orient uint16) []byte {
 	tb.Helper()
 	pal := color.Palette{color.NRGBA{A: 0}, color.NRGBA{R: 255, A: 255}, color.NRGBA{B: 255, A: 128}}
@@ -34,6 +34,9 @@ func taggedPNG(tb testing.TB, orient uint16) []byte {
 	out = appendPNGChunk(out, "eXIf", exifTIFF(tagOrientation, orient))
 	out = appendPNGChunk(out, "iCCP", []byte("icc\x00\x00fake-profile"))
 	out = appendPNGChunk(out, "gAMA", []byte{0, 0, 0xB1, 0x8F})
+	out = appendPNGChunk(out, "cICP", []byte{9, 16, 0, 1})
+	out = appendPNGChunk(out, "mDCv", make([]byte, 24))
+	out = appendPNGChunk(out, "cLLi", make([]byte, 8))
 	out = appendPNGChunk(out, "tIME", []byte{0x07, 0xEA, 12, 8, 1, 2, 3})
 	out = appendPNGChunk(out, "pHYs", make([]byte, 9))
 	out = appendPNGChunk(out, "prVt", []byte("SECRET-PRIVATE"))
@@ -59,7 +62,7 @@ func pngChunkTypes(tb testing.TB, data []byte) []string {
 	return types
 }
 
-func TestStripPNGKeepsColourAndOrientationOnly(t *testing.T) {
+func TestStripPNGKeepsColourHDRAndOrientationOnly(t *testing.T) {
 	src := taggedPNG(t, 8)
 	out, err := StripMetadata(src)
 	if err != nil {
@@ -67,7 +70,7 @@ func TestStripPNGKeepsColourAndOrientationOnly(t *testing.T) {
 	}
 
 	got := pngChunkTypes(t, out)
-	want := []string{"IHDR", "eXIf", "iCCP", "gAMA", "PLTE", "tRNS", "IDAT", "IEND"}
+	want := []string{"IHDR", "eXIf", "iCCP", "gAMA", "cICP", "mDCv", "cLLi", "PLTE", "tRNS", "IDAT", "IEND"}
 	if len(got) != len(want) {
 		t.Fatalf("chunks = %v, want %v", got, want)
 	}

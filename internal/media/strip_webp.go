@@ -1,6 +1,9 @@
 package media
 
-import "encoding/binary"
+import (
+	"bytes"
+	"encoding/binary"
+)
 
 const (
 	webpFlagAnimation = 0x02
@@ -79,8 +82,10 @@ func webpAnimated(chunks []riffChunk) bool {
 
 // stripWebP rejects animated WebP, keeps only webpKeep chunks, clears the
 // VP8X EXIF and XMP flag bits (ICC and alpha flags stay) and rewrites the
-// RIFF size for the shorter body. The VP8X chunk is copied before its flag
-// byte is changed, so the caller's buffer is never modified.
+// RIFF size for the shorter body. Orientation 2..8 from the first EXIF chunk
+// is re-emitted as a minimal EXIF chunk at the end with the EXIF flag set,
+// but only when a VP8X header exists, since the simple format cannot carry
+// EXIF. Kept chunks are copied before edits, so the input is never modified.
 func stripWebP(data []byte) ([]byte, error) {
 	chunks, err := webpChunks(data)
 	if err != nil {
@@ -90,6 +95,8 @@ func stripWebP(data []byte) ([]byte, error) {
 		return nil, ErrAnimatedWebP
 	}
 
+	orient := webpOrientation(chunks)
+	flagsAt := -1
 	out := make([]byte, 12, len(data))
 	copy(out, data[:12])
 	for _, c := range chunks {
@@ -99,11 +106,43 @@ func stripWebP(data []byte) ([]byte, error) {
 
 		start := len(out)
 		out = append(out, c.raw...)
-		if c.fourCC == "VP8X" && len(c.raw) > 8 {
-			out[start+8] &^= webpFlagEXIF | webpFlagXMP
+		if c.fourCC == "VP8X" && len(c.raw) > 8 && flagsAt < 0 {
+			flagsAt = start + 8
+			out[flagsAt] &^= webpFlagEXIF | webpFlagXMP
 		}
+	}
+
+	if orient > 1 && flagsAt >= 0 {
+		out = appendRIFFChunk(out, "EXIF", writeMinimalTIFF(orient))
+		out[flagsAt] |= webpFlagEXIF
 	}
 	binary.LittleEndian.PutUint32(out[4:8], uint32(len(out)-8))
 
 	return out, nil
+}
+
+// webpOrientation reads Orientation from the first EXIF chunk, tolerating
+// writers that keep the JPEG "Exif\0\0" prefix in front of the TIFF data.
+func webpOrientation(chunks []riffChunk) uint16 {
+	for _, c := range chunks {
+		if c.fourCC == "EXIF" {
+			payload := c.raw[8 : 8+binary.LittleEndian.Uint32(c.raw[4:8])]
+			return readOrientation(bytes.TrimPrefix(payload, []byte(exifHeader)))
+		}
+	}
+
+	return 0
+}
+
+// appendRIFFChunk appends one RIFF chunk (FourCC, little-endian size,
+// payload and a zero pad byte after odd-sized payloads) to out.
+func appendRIFFChunk(out []byte, fourCC string, payload []byte) []byte {
+	out = append(out, fourCC...)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(payload)))
+	out = append(out, payload...)
+	if len(payload)%2 == 1 {
+		out = append(out, 0)
+	}
+
+	return out
 }
