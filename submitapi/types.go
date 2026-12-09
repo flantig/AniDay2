@@ -24,6 +24,7 @@ const (
 	StatusDuplicate        = "duplicate"
 	StatusQueueFull        = "queue_full"
 	StatusUserPendingLimit = "user_pending_limit"
+	StatusTooManyAttempts  = "too_many_attempts"
 	StatusBusy             = "busy"
 	StatusError            = "error"
 )

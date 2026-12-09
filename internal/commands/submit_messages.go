@@ -45,6 +45,8 @@ func submitMessage(status, dayLabel string, id int64) string {
 		return fmt.Sprintf("The moderation queue is currently full (%d pending submissions). Please try again later.", maxGlobalPending)
 	case submitapi.StatusUserPendingLimit:
 		return fmt.Sprintf("You already have %d submissions awaiting review. Please wait for them to be reviewed first.", maxUserPending)
+	case submitapi.StatusTooManyAttempts:
+		return fmt.Sprintf("Too many of your submissions failed in the last hour (limit %d). Please try again later.", maxFailedAttempts)
 	case submitapi.StatusBusy:
 		return "The bot is busy processing another image. Please try again in a moment."
 	default:

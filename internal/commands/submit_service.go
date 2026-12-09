@@ -50,7 +50,11 @@ type ReviewPoster func(channelID string, msg *discordgo.MessageSend) (*discordgo
 // pre-check), then strip and analyze under the decode semaphore, then dedupe,
 // AniList enrichment and queueing. It runs on WithoutCancel(parent) with a
 // 45 s timeout so a dropped caller cannot abandon a half-written submission.
-func (h *Handler) SubmitImage(parent context.Context, in SubmitInput) submitapi.Result {
+// On return, a costly failure is recorded against the submitter in
+// h.attempts (see attemptCounted), which checkSubmitter consults.
+func (h *Handler) SubmitImage(parent context.Context, in SubmitInput) (final submitapi.Result) {
+	defer func() { h.attempts.record(in.SubmitterID, final.Status, h.nowLocal()) }()
+
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), submitTimeout)
 	defer cancel()
 
@@ -122,14 +126,18 @@ func (h *Handler) admitSubmission(ctx context.Context, in SubmitInput) (models.S
 }
 
 // checkSubmitter runs the per-submitter rules that need no image, cheapest
-// first: account age, then the one-per-day lookup. submit_day is now's date
-// in h.Location, so the limit rolls over at local midnight like the daily
-// post, and it is returned for the new row. handleSubmit runs this before
-// downloading and SubmitImage runs it again; CreateSubmission stays the
-// authoritative daily check. A failed lookup is logged as StatusError.
+// first: account age, the failed-attempt limit, then the one-per-day lookup.
+// submit_day is now's date in h.Location, so the daily limit rolls over at
+// local midnight like the daily post, and it is returned for the new row.
+// handleSubmit runs this before downloading and SubmitImage runs it again;
+// CreateSubmission stays the authoritative daily check. A failed lookup is
+// logged as StatusError.
 func (h *Handler) checkSubmitter(ctx context.Context, submitterID string, now time.Time, dayLabel string) (string, submitapi.Result) {
 	if !accountOldEnough(submitterID, now) {
 		return "", reject(submitapi.StatusAccountTooNew, "")
+	}
+	if h.attempts.blocked(submitterID, now) {
+		return "", reject(submitapi.StatusTooManyAttempts, "")
 	}
 
 	submitDay := now.Format("2006-01-02")

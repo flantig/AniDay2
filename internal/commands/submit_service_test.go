@@ -159,7 +159,7 @@ func TestEverySubmitStatusHasOneMessage(t *testing.T) {
 		submitapi.StatusOK, submitapi.StatusDisabled, submitapi.StatusInvalidDate,
 		submitapi.StatusInvalidImage, submitapi.StatusUnsupportedImage, submitapi.StatusTooLarge,
 		submitapi.StatusAccountTooNew, submitapi.StatusDailyLimit, submitapi.StatusDuplicate,
-		submitapi.StatusQueueFull, submitapi.StatusUserPendingLimit, submitapi.StatusBusy,
+		submitapi.StatusQueueFull, submitapi.StatusUserPendingLimit, submitapi.StatusTooManyAttempts, submitapi.StatusBusy,
 		submitapi.StatusError,
 	}
 

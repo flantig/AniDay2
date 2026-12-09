@@ -32,6 +32,8 @@ type Handler struct {
 	PostDelay       time.Duration
 	Now             func() time.Time
 	Logger          *log.Logger
+
+	attempts failedAttempts // zero value ready; shared by Discord and web
 }
 
 // HandleCommand routes an ApplicationCommand interaction to its handler by
