@@ -21,6 +21,9 @@ Pure-Go Discord bot for browsing, moderating community submissions, and automati
 │   └── aniday/
 │       ├── main.go              # Dependency wiring, background loops, graceful shutdown
 │       └── config.go            # Optional env-file loader (Doppler-safe) and validation
+├── submitapi/
+│   ├── types.go                 # Pelican House web contract: Meta, Result, statuses, limits
+│   └── sign.go                  # HMAC-SHA256 request signing and verification
 └── internal/
     ├── models/
     │   └── models.go            # Entry, Subscription, Submission, AniList, R2Usage structs
@@ -37,7 +40,17 @@ Pure-Go Discord bot for browsing, moderating community submissions, and automati
     │   └── r2_poller.go         # Optional Cloudflare R2 GraphQL analytics poller
     ├── media/
     │   ├── download.go          # SSRF-safe Discord CDN attachment downloader
-    │   └── phash.go             # Image pixel-bomb guard, SHA-256, and 9x8 dHash
+    │   ├── phash.go             # Image pixel-bomb guard, SHA-256, and 9x8 dHash
+    │   ├── strip.go             # StripMetadata format dispatch and animation limits
+    │   ├── strip_jpeg.go        # JPEG metadata strip (keeps ICC, Adobe, Orientation)
+    │   ├── strip_png.go         # PNG chunk strip (keeps colour and HDR chunks)
+    │   ├── strip_gif.go         # GIF extension strip and forced infinite loop
+    │   ├── strip_webp.go        # WebP EXIF/XMP strip and animated WebP rejection
+    │   ├── exif_orient.go       # EXIF Orientation reader and minimal TIFF writer
+    │   ├── apng.go              # APNG frame parser and per-frame PNG decoder
+    │   ├── apng_gif.go          # APNG to looping GIF: compositing and frame streaming
+    │   ├── gif_palette.go       # Sampled colour histogram and median-cut global palette
+    │   └── gif_quantize.go      # Cached nearest-colour lookup and Floyd-Steinberg dither
     ├── anilist/
     │   ├── client.go            # Paced, cached AniList GraphQL v2 client
     │   ├── codec.go             # Response normalization and HTML cleanup
@@ -60,11 +73,13 @@ Pure-Go Discord bot for browsing, moderating community submissions, and automati
     │   ├── discord.go           # Dual-gate NSFW check and Discord response helpers
     │   ├── account_age.go       # Snowflake creation time and 3-month account-age rule
     │   ├── submit.go            # /submit command handler (Discord checks, download)
+    │   ├── submit_input.go      # /submit option parsing and Discord-only input checks
     │   ├── submit_service.go    # SubmitImage: shared submit rules for Discord and web
     │   ├── submit_messages.go   # Every user-facing submit status message
     │   ├── submit_review.go     # Review button handlers (approve, edit, synopsis, reject)
     │   ├── submit_notify.go     # Best-effort approve/reject DMs to the submitter
     │   ├── submit_modals.go     # Review edit modal builders and submit handlers
+    │   ├── submit_modal_codec.go# Modal inputs, custom IDs, and field parse/format helpers
     │   └── submit_helpers.go    # Shared dedupe, AniList, reviewer auth, and card updates
     └── events/
         ├── interactions.go      # Interaction router (commands, buttons, modals)
