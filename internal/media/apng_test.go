@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -87,7 +88,7 @@ var (
 
 func convertToGIF(tb testing.TB, src []byte) *gif.GIF {
 	tb.Helper()
-	out, err := StripMetadata(src)
+	out, err := StripMetadata(context.Background(), src)
 	if err != nil {
 		tb.Fatalf("StripMetadata: %v", err)
 	}
@@ -119,7 +120,7 @@ func TestConvertAPNGThreeFrames(t *testing.T) {
 		assertGIFPixel(t, g, i, 3, 3, want)
 	}
 
-	out, _ := StripMetadata(src)
+	out, _ := StripMetadata(context.Background(), src)
 	info, err := AnalyzeImage(out)
 	if err != nil || info.Ext != ".gif" || info.Width != 8 || info.Height != 6 {
 		t.Fatalf("AnalyzeImage on converted GIF: info=%+v err=%v", info, err)
@@ -176,7 +177,7 @@ func assertGIFPixel(tb testing.TB, g *gif.GIF, frame, x, y int, want color.NRGBA
 
 func TestStillAPNGStaysPNG(t *testing.T) {
 	src := buildAPNG(t, 4, 4, []testFrame{{img: solid(4, 4, testRed), delayNum: 1}})
-	out, err := StripMetadata(src)
+	out, err := StripMetadata(context.Background(), src)
 	if err != nil {
 		t.Fatalf("StripMetadata: %v", err)
 	}
@@ -204,6 +205,9 @@ func apngHeadersOnly(w, h, n int) []byte {
 	return appendPNGChunk(out, "IEND", nil)
 }
 
+// TestConvertAPNGLimitsBeforeDecode uses 1x1 frames throughout: every frame
+// is quantized and encoded at full canvas size, so the total-pixel cap must
+// count frames x canvas pixels, never the frame rectangles.
 func TestConvertAPNGLimitsBeforeDecode(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -215,9 +219,11 @@ func TestConvertAPNGLimitsBeforeDecode(t *testing.T) {
 		{"over 300 frames", 2, 2, 301, ErrAnimationTooLarge},
 		{"over 150M total pixels", 2000, 2000, 38, ErrAnimationTooLarge},
 		{"within limits reaches the decoder", 2000, 2000, 37, ErrInvalidImage},
+		{"300 1x1 frames cost the full 708x708 canvas", 708, 708, 300, ErrAnimationTooLarge},
+		{"300 1x1 frames on 707x707 reach the decoder", 707, 707, 300, ErrInvalidImage},
 	}
 	for _, tc := range cases {
-		_, err := StripMetadata(apngHeadersOnly(tc.w, tc.h, tc.n))
+		_, err := StripMetadata(context.Background(), apngHeadersOnly(tc.w, tc.h, tc.n))
 		if !errors.Is(err, tc.want) || (tc.want == ErrInvalidImage && errors.Is(err, ErrAnimationTooLarge)) {
 			t.Fatalf("%s: err = %v, want %v", tc.name, err, tc.want)
 		}
@@ -229,7 +235,7 @@ func TestConvertAPNGRejectsBadFrames(t *testing.T) {
 		{img: solid(4, 4, testRed)},
 		{img: solid(3, 3, testBlue), x: 2, y: 2},
 	})
-	if _, err := StripMetadata(src); !errors.Is(err, ErrInvalidImage) {
+	if _, err := StripMetadata(context.Background(), src); !errors.Is(err, ErrInvalidImage) {
 		t.Fatalf("frame outside canvas: err = %v", err)
 	}
 }
@@ -254,7 +260,7 @@ func noisyFrames(w, h, n int) []testFrame {
 
 func TestConvertAPNGOutputTooLarge(t *testing.T) {
 	src := buildAPNG(t, 1000, 1000, noisyFrames(1000, 1000, 12))
-	if _, err := StripMetadata(src); !errors.Is(err, ErrOutputTooLarge) {
+	if _, err := StripMetadata(context.Background(), src); !errors.Is(err, ErrOutputTooLarge) {
 		t.Fatalf("err = %v, want ErrOutputTooLarge", err)
 	}
 }
@@ -296,7 +302,7 @@ func BenchmarkConvertAPNGMaxAnimation(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		if _, err := StripMetadata(src); err != nil {
+		if _, err := StripMetadata(context.Background(), src); err != nil {
 			b.Fatalf("StripMetadata: %v", err)
 		}
 	}
@@ -318,5 +324,14 @@ func sampleHeapPeak(peak *atomic.Uint64, done <-chan struct{}) {
 			peak.Store(m.HeapAlloc)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestConvertAPNGStopsWhenContextEnds(t *testing.T) {
+	src := buildAPNG(t, 8, 6, []testFrame{{img: solid(8, 6, testRed)}, {img: solid(8, 6, testBlue)}})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := StripMetadata(ctx, src); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }

@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -62,9 +63,13 @@ func reject(status, dayLabel string) submitapi.Result {
 
 // mediaRejection maps a StripMetadata or AnalyzeImage error to a Result:
 // animated WebP is unsupported_image, the two size causes are too_large with
-// their own message, and anything else is invalid_image.
+// their own message, an APNG conversion cut short by its context (deadline
+// or shutdown) is error, and anything else is invalid_image. Not busy: the
+// upload did consume decode time, so it should count as a failed attempt.
 func mediaRejection(err error, dayLabel string) submitapi.Result {
 	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return reject(submitapi.StatusError, dayLabel)
 	case errors.Is(err, media.ErrAnimatedWebP):
 		return reject(submitapi.StatusUnsupportedImage, dayLabel)
 	case errors.Is(err, media.ErrAnimationTooLarge):

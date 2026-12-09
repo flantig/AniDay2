@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 
@@ -23,8 +24,10 @@ var (
 // EXIF Orientation; GIF drops comments and app extensions and loops forever.
 // APNG with 2+ frames is fully decoded and re-encoded as a looping GIF, the
 // only branch that touches pixels, so callers should hold the decode
-// semaphore. Output over submitapi.MaxImageBytes returns ErrOutputTooLarge.
-func StripMetadata(data []byte) ([]byte, error) {
+// semaphore. Only that branch watches ctx, once per frame and pass, and
+// returns ctx.Err() when it ends. Output over submitapi.MaxImageBytes
+// returns ErrOutputTooLarge.
+func StripMetadata(ctx context.Context, data []byte) ([]byte, error) {
 	var (
 		out []byte
 		err error
@@ -34,7 +37,7 @@ func StripMetadata(data []byte) ([]byte, error) {
 	case bytes.HasPrefix(data, jpegMagic):
 		out, err = stripJPEG(data)
 	case bytes.HasPrefix(data, []byte(pngSignature)):
-		out, err = stripPNG(data)
+		out, err = stripPNG(ctx, data)
 	case bytes.HasPrefix(data, gif87Magic), bytes.HasPrefix(data, gif89Magic):
 		out, err = stripGIF(data)
 	case isWebP(data):

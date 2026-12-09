@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"strings"
@@ -36,7 +37,7 @@ func TestStripWebPDropsExifAndXMP(t *testing.T) {
 		riffChunkBytes("XMP ", []byte("SECRET-XMP!")),
 	)
 
-	out, err := StripMetadata(src)
+	out, err := StripMetadata(context.Background(), src)
 	if err != nil {
 		t.Fatalf("StripMetadata: %v", err)
 	}
@@ -65,7 +66,7 @@ func TestAnimatedWebPRejected(t *testing.T) {
 		"ANIM chunk":          riffFile(vp8xChunk(0), riffChunkBytes("ANIM", make([]byte, 6)), minimalLosslessWebP[12:]),
 	}
 	for name, src := range inputs {
-		if _, err := StripMetadata(src); !errors.Is(err, ErrAnimatedWebP) {
+		if _, err := StripMetadata(context.Background(), src); !errors.Is(err, ErrAnimatedWebP) {
 			t.Fatalf("%s: StripMetadata err = %v", name, err)
 		}
 		if _, err := AnalyzeImage(src); !errors.Is(err, ErrAnimatedWebP) {
@@ -73,7 +74,7 @@ func TestAnimatedWebPRejected(t *testing.T) {
 		}
 	}
 
-	if _, err := StripMetadata(minimalLosslessWebP); err != nil {
+	if _, err := StripMetadata(context.Background(), minimalLosslessWebP); err != nil {
 		t.Fatalf("still WebP rejected: %v", err)
 	}
 }
@@ -99,7 +100,7 @@ func TestStripWebPKeepsMinimalOrientation(t *testing.T) {
 	}
 
 	src := riffFile(vp8xChunk(webpFlagEXIF|webpFlagXMP), vp8l, exif(6), riffChunkBytes("XMP ", []byte("SECRET-XMP!")))
-	out, err := StripMetadata(src)
+	out, err := StripMetadata(context.Background(), src)
 	if err != nil {
 		t.Fatalf("StripMetadata: %v", err)
 	}
@@ -119,12 +120,12 @@ func TestStripWebPKeepsMinimalOrientation(t *testing.T) {
 		t.Fatalf("stripped WebP does not decode: %v", err)
 	}
 
-	upright, err := StripMetadata(riffFile(vp8xChunk(webpFlagEXIF), vp8l, exif(1)))
+	upright, err := StripMetadata(context.Background(), riffFile(vp8xChunk(webpFlagEXIF), vp8l, exif(1)))
 	if err != nil || bytes.Contains(upright, []byte("EXIF")) || upright[20] != 0 {
 		t.Fatalf("orientation 1 should drop EXIF and its flag (err=%v)", err)
 	}
 
-	simple, err := StripMetadata(riffFile(vp8l, exif(6)))
+	simple, err := StripMetadata(context.Background(), riffFile(vp8l, exif(6)))
 	if err != nil || bytes.Contains(simple, []byte("EXIF")) {
 		t.Fatalf("simple-format WebP cannot carry EXIF (err=%v)", err)
 	}

@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"hash/crc32"
 	"image"
@@ -64,7 +65,7 @@ func pngChunkTypes(tb testing.TB, data []byte) []string {
 
 func TestStripPNGKeepsColourHDRAndOrientationOnly(t *testing.T) {
 	src := taggedPNG(t, 8)
-	out, err := StripMetadata(src)
+	out, err := StripMetadata(context.Background(), src)
 	if err != nil {
 		t.Fatalf("StripMetadata: %v", err)
 	}
@@ -87,7 +88,7 @@ func TestStripPNGKeepsColourHDRAndOrientationOnly(t *testing.T) {
 	assertNoSecrets(t, out)
 	assertSamePixels(t, decodePixels(t, src), decodePixels(t, out))
 
-	noOrient, err := StripMetadata(taggedPNG(t, 1))
+	noOrient, err := StripMetadata(context.Background(), taggedPNG(t, 1))
 	if err != nil || bytes.Contains(noOrient, []byte("eXIf")) {
 		t.Fatalf("orientation 1 should drop eXIf entirely (err=%v)", err)
 	}

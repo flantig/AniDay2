@@ -144,6 +144,8 @@ func (h *Handler) usedTodaysSlot(ctx context.Context, submitterID string, now ti
 // processImage holds the decode semaphore across StripMetadata (which may
 // convert APNG to GIF) and AnalyzeImage, and releases it before any network
 // or DB work. A slot not freed within decodeWaitTimeout returns StatusBusy.
+// If ctx ends mid-conversion the slot is freed within one frame and the
+// result is StatusError (see mediaRejection).
 func (h *Handler) processImage(ctx context.Context, raw []byte, dayLabel string) ([]byte, media.ImageInfo, submitapi.Result) {
 	release, ok := acquireDecodeSlot(ctx)
 	if !ok {
@@ -151,7 +153,7 @@ func (h *Handler) processImage(ctx context.Context, raw []byte, dayLabel string)
 	}
 	defer release()
 
-	img, err := media.StripMetadata(raw)
+	img, err := media.StripMetadata(ctx, raw)
 	if err != nil {
 		h.logf("submit strip metadata failed: %v", err)
 		return nil, media.ImageInfo{}, mediaRejection(err, dayLabel)

@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/color"
@@ -51,7 +52,7 @@ func assertNoSecrets(tb testing.TB, data []byte) {
 }
 
 func TestStripMetadataRejectsUnknownAndOversize(t *testing.T) {
-	if _, err := StripMetadata([]byte("BM not supported")); !errors.Is(err, ErrInvalidImage) {
+	if _, err := StripMetadata(context.Background(), []byte("BM not supported")); !errors.Is(err, ErrInvalidImage) {
 		t.Fatalf("unknown format err = %v", err)
 	}
 
@@ -64,14 +65,14 @@ func TestStripMetadataRejectsUnknownAndOversize(t *testing.T) {
 		padded = append(padded, pad...)
 	}
 	padded = append(padded, src[2:]...)
-	if _, err := StripMetadata(padded); err != nil {
+	if _, err := StripMetadata(context.Background(), padded); err != nil {
 		t.Fatalf("padded JPEG: %v", err)
 	}
 
 	big := append([]byte{}, src[:len(src)-2]...)
 	big = append(big, make([]byte, 9<<20)...)
 	big = append(big, 0xFF, jpegEOI)
-	if _, err := StripMetadata(big); !errors.Is(err, ErrOutputTooLarge) {
+	if _, err := StripMetadata(context.Background(), big); !errors.Is(err, ErrOutputTooLarge) {
 		t.Fatalf("oversize JPEG err = %v, want ErrOutputTooLarge", err)
 	}
 }

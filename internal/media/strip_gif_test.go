@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/color"
@@ -47,7 +48,7 @@ func taggedGIF(tb testing.TB, loopCount int) ([]byte, *gif.GIF) {
 func TestStripGIFForcesLoopAndDropsExtensions(t *testing.T) {
 	for _, loop := range []int{-1, 0, 5} {
 		src, want := taggedGIF(t, loop)
-		out, err := StripMetadata(src)
+		out, err := StripMetadata(context.Background(), src)
 		if err != nil {
 			t.Fatalf("loop %d: StripMetadata: %v", loop, err)
 		}
@@ -65,7 +66,7 @@ func TestStripGIFForcesLoopAndDropsExtensions(t *testing.T) {
 			}
 		}
 		assertNoSecrets(t, out)
-		if again, err := StripMetadata(out); err != nil || !bytes.Equal(again, out) {
+		if again, err := StripMetadata(context.Background(), out); err != nil || !bytes.Equal(again, out) {
 			t.Fatalf("loop %d: stripping twice changed the output (err=%v)", loop, err)
 		}
 	}
@@ -77,7 +78,7 @@ func TestStripGIFStillImage(t *testing.T) {
 	if err := gif.Encode(&buf, src, nil); err != nil {
 		t.Fatalf("gif.Encode: %v", err)
 	}
-	out, err := StripMetadata(buf.Bytes())
+	out, err := StripMetadata(context.Background(), buf.Bytes())
 	if err != nil {
 		t.Fatalf("StripMetadata: %v", err)
 	}
@@ -116,7 +117,7 @@ func TestStripGIFAnimationLimits(t *testing.T) {
 		{"still image ignores animation limits", 5000, 5000, 1, false},
 	}
 	for _, tc := range cases {
-		_, err := StripMetadata(gifWithFrames(t, tc.w, tc.h, tc.frames))
+		_, err := StripMetadata(context.Background(), gifWithFrames(t, tc.w, tc.h, tc.frames))
 		if got := errors.Is(err, ErrAnimationTooLarge); got != tc.wantTooLarge {
 			t.Fatalf("%s: err = %v, want too large = %v", tc.name, err, tc.wantTooLarge)
 		}

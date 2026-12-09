@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"testing"
@@ -81,11 +82,11 @@ func TestConvertAPNGGlobalPalette(t *testing.T) {
 	}
 	src := buildAPNG(t, 64, 64, frames)
 
-	out, err := StripMetadata(src)
+	out, err := StripMetadata(context.Background(), src)
 	if err != nil {
 		t.Fatalf("StripMetadata: %v", err)
 	}
-	if again, _ := StripMetadata(src); !bytes.Equal(again, out) {
+	if again, _ := StripMetadata(context.Background(), src); !bytes.Equal(again, out) {
 		t.Fatalf("conversion is not deterministic")
 	}
 

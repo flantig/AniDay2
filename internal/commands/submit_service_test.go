@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -185,6 +186,7 @@ func TestMediaRejectionMapping(t *testing.T) {
 		{fmt.Errorf("%w: 9000x9000", media.ErrAnimationTooLarge), submitapi.StatusTooLarge, msgAnimTooLarge},
 		{media.ErrOutputTooLarge, submitapi.StatusTooLarge, msgOutputTooLarge},
 		{media.ErrInvalidImage, submitapi.StatusInvalidImage, submitMessage(submitapi.StatusInvalidImage, "", 0)},
+		{fmt.Errorf("convert: %w", context.DeadlineExceeded), submitapi.StatusError, submitMessage(submitapi.StatusError, "", 0)},
 	}
 	for _, tc := range cases {
 		res := mediaRejection(tc.err, "")
@@ -192,4 +194,32 @@ func TestMediaRejectionMapping(t *testing.T) {
 			t.Fatalf("mediaRejection(%v) = %+v", tc.err, res)
 		}
 	}
+}
+
+// TestDecodeSlotFreedWhenConversionCancelled converts the reviewer's 25 KB
+// APNG (300 1x1 frames on a 707x707 canvas, about 10 s of full-canvas work)
+// under a 100 ms deadline: the slot must come back within one frame or so,
+// and the cut-short conversion reports StatusError.
+func TestDecodeSlotFreedWhenConversionCancelled(t *testing.T) {
+	raw, err := os.ReadFile("testdata/slot_hog.png")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	sh := newSubmitHarness(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, _, res := sh.h.processImage(ctx, raw, "December 08")
+	held := time.Since(start)
+	t.Logf("decode slot held %v", held)
+
+	if res.Status != submitapi.StatusError || held > 2*time.Second {
+		t.Fatalf("status %q after %v, want error well under 2s", res.Status, held)
+	}
+	release, ok := acquireDecodeSlot(context.Background())
+	if !ok {
+		t.Fatalf("decode slot still held")
+	}
+	release()
 }

@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"testing"
 
 	"github.com/flantig/AniDay2/submitapi"
@@ -16,7 +17,7 @@ func assertStripInvariants(t *testing.T, out []byte) {
 		t.Fatalf("output %d bytes over the limit", len(out))
 	}
 
-	again, err := StripMetadata(out)
+	again, err := StripMetadata(context.Background(), out)
 	if err != nil {
 		t.Fatalf("re-strip failed: %v", err)
 	}
@@ -52,7 +53,7 @@ func FuzzStripPNG(f *testing.F) {
 	}))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		out, err := StripMetadata(append([]byte(pngSignature), data[min(len(data), len(pngSignature)):]...))
+		out, err := StripMetadata(context.Background(), append([]byte(pngSignature), data[min(len(data), len(pngSignature)):]...))
 		if err == nil {
 			assertStripInvariants(t, out)
 		}
@@ -78,7 +79,7 @@ func FuzzAPNGReader(f *testing.F) {
 		if err != nil || anim == nil || anim.width*anim.height > 64*64 {
 			return
 		}
-		if out, err := convertAPNG(anim); err == nil {
+		if out, err := convertAPNG(context.Background(), anim); err == nil {
 			assertStripInvariants(t, out)
 		}
 	})

@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"image/jpeg"
@@ -83,7 +84,7 @@ func jpegHeaderMarkers(tb testing.TB, data []byte) []byte {
 
 func TestStripJPEGKeepsColourAndOrientationOnly(t *testing.T) {
 	src := taggedJPEG(t, tagOrientation, 6)
-	out, err := StripMetadata(src)
+	out, err := StripMetadata(context.Background(), src)
 	if err != nil {
 		t.Fatalf("StripMetadata: %v", err)
 	}
@@ -106,7 +107,7 @@ func TestStripJPEGKeepsColourAndOrientationOnly(t *testing.T) {
 	assertNoSecrets(t, out)
 	assertSamePixels(t, decodePixels(t, src), decodePixels(t, out))
 
-	again, err := StripMetadata(out)
+	again, err := StripMetadata(context.Background(), out)
 	if err != nil || !bytes.Equal(again, out) {
 		t.Fatalf("stripping twice changed the output (err=%v)", err)
 	}
@@ -118,7 +119,7 @@ func TestStripJPEGNoOrientationSegment(t *testing.T) {
 		"orientation tag absent": taggedJPEG(t, 0x010F, 6),
 	}
 	for name, src := range cases {
-		out, err := StripMetadata(src)
+		out, err := StripMetadata(context.Background(), src)
 		if err != nil {
 			t.Fatalf("%s: StripMetadata: %v", name, err)
 		}
@@ -132,7 +133,7 @@ func TestStripJPEGNoOrientationSegment(t *testing.T) {
 func TestStripJPEGRejectsTruncated(t *testing.T) {
 	src := taggedJPEG(t, tagOrientation, 6)
 	for _, n := range []int{3, 10, len(src) / 2, len(src) - 2} {
-		if _, err := StripMetadata(src[:n]); !errors.Is(err, ErrInvalidImage) {
+		if _, err := StripMetadata(context.Background(), src[:n]); !errors.Is(err, ErrInvalidImage) {
 			t.Fatalf("len %d: err = %v, want ErrInvalidImage", n, err)
 		}
 	}

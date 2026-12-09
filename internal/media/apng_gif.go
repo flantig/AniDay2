@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/draw"
@@ -15,9 +16,9 @@ import (
 // median cut; the second dithers each frame onto that palette and streams it
 // into a looping GIF. Conversion aborts with ErrOutputTooLarge once the GIF
 // passes MaxImageBytes, which only the second pass can notice.
-func convertAPNG(a *apngImage) ([]byte, error) {
+func convertAPNG(ctx context.Context, a *apngImage) ([]byte, error) {
 	hist := newColorHistogram(a.width*a.height*len(a.frames), a.width)
-	err := a.composite(func(canvas *image.RGBA, _ *apngFrame) error {
+	err := a.composite(ctx, func(canvas *image.RGBA, _ *apngFrame) error {
 		hist.add(canvas)
 		return nil
 	})
@@ -30,7 +31,7 @@ func convertAPNG(a *apngImage) ([]byte, error) {
 	var out []byte
 	var scratch bytes.Buffer
 
-	err = a.composite(func(canvas *image.RGBA, f *apngFrame) error {
+	err = a.composite(ctx, func(canvas *image.RGBA, f *apngFrame) error {
 		q.dither(paletted, canvas)
 
 		var err error
@@ -53,11 +54,16 @@ func convertAPNG(a *apngImage) ([]byte, error) {
 // OVER, then dispose_op NONE, BACKGROUND or PREVIOUS) and hands fn the full
 // canvas after each frame is drawn, before it is disposed. Frames are decoded
 // afresh on every call, so memory stays near one canvas and one decoded frame,
-// never all frames. An error from fn stops the replay and is returned.
-func (a *apngImage) composite(fn func(canvas *image.RGBA, f *apngFrame) error) error {
+// never all frames. ctx is checked before every frame, and its error or an
+// error from fn stops the replay and is returned unwrapped.
+func (a *apngImage) composite(ctx context.Context, fn func(canvas *image.RGBA, f *apngFrame) error) error {
 	canvas := image.NewRGBA(image.Rect(0, 0, a.width, a.height))
 
 	for i := range a.frames {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		f := &a.frames[i]
 		img, err := a.decodeFrame(f)
 		if err != nil {

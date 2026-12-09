@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
@@ -73,7 +74,7 @@ func appendPNGChunk(out []byte, typ string, payload []byte) []byte {
 // stripPNG converts animated PNGs (2+ frames) to GIF and otherwise rewrites
 // the PNG keeping only pngKeep chunks. Orientation 2..8 from the first eXIf
 // becomes a minimal eXIf placed right after IHDR, ahead of IDAT.
-func stripPNG(data []byte) ([]byte, error) {
+func stripPNG(ctx context.Context, data []byte) ([]byte, error) {
 	chunks, err := pngChunks(data)
 	if err != nil {
 		return nil, err
@@ -84,7 +85,7 @@ func stripPNG(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	if anim != nil {
-		return convertAPNG(anim)
+		return convertAPNG(ctx, anim)
 	}
 
 	orient := pngOrientation(chunks)
