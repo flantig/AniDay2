@@ -248,3 +248,11 @@ func interactionUser(i *discordgo.InteractionCreate) (string, string) {
 	}
 	return u.ID, name
 }
+
+// SessionReviewPoster adapts s.ChannelMessageSendComplex to ReviewPoster so
+// SubmitImage can post review cards without holding an interaction session.
+func SessionReviewPoster(s *discordgo.Session) ReviewPoster {
+	return func(channelID string, msg *discordgo.MessageSend) (*discordgo.Message, error) {
+		return s.ChannelMessageSendComplex(channelID, msg)
+	}
+}

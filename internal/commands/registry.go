@@ -78,7 +78,7 @@ func Commands() []*discordgo.ApplicationCommand {
 				{
 					Type:        discordgo.ApplicationCommandOptionAttachment,
 					Name:        "image",
-					Description: "Image file to submit (PNG, JPEG, GIF, or WebP, max 25 MB)",
+					Description: "Image file to submit (PNG, JPEG, GIF, or WebP, max 8 MB)",
 					Required:    true,
 				},
 				{

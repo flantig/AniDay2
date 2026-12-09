@@ -23,16 +23,20 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"github.com/flantig/AniDay2/internal/models"
 	"github.com/flantig/AniDay2/internal/store"
+	"github.com/flantig/AniDay2/submitapi"
 )
 
 const (
 	charReviewPath = "/channels/rev-ch/messages"
 	charAttURL     = "https://cdn.discordapp.com/attachments/1/2/art.png"
+	// charUser is a real-format snowflake from April 2016, old enough to pass the
+	// account-age rule (bare IDs like "u1" fail it closed).
+	charUser = "175928847299117063"
 )
 
 // fakeCDN stands in for cdn.discordapp.com. It serves one canned body for every
 // request and counts hits; contentLength, when > 0, overrides the advertised
-// Content-Length so oversize downloads can be faked without a 25 MB body.
+// Content-Length so oversize downloads can be faked without an 8 MB body.
 type fakeCDN struct {
 	body          []byte
 	contentLength int64
@@ -94,7 +98,10 @@ func newSubmitHarness(t *testing.T) *submitHarness {
 		Logger:          log.New(io.Discard, "", 0),
 	}
 
-	return &submitHarness{h: h, db: db, dir: dir, tr: tr, s: newMockDiscordSession(t, tr)}
+	sh := &submitHarness{h: h, db: db, dir: dir, tr: tr, s: newMockDiscordSession(t, tr)}
+	h.ReviewPoster = SessionReviewPoster(sh.s)
+
+	return sh
 }
 
 // submit runs handleSubmit for userID with an attachment advertising attSize
@@ -221,7 +228,7 @@ func TestSubmitCharacterizeHappyPath(t *testing.T) {
 	img := charPNG(t)
 	useFakeCDN(t, &fakeCDN{body: img})
 
-	got := sh.submit(t, "u1", len(img))
+	got := sh.submit(t, charUser, len(img))
 	want := "Thanks! Your submission (#1) for December 08 has been queued for moderator review."
 	if got != want {
 		t.Fatalf("reply = %q, want %q", got, want)
@@ -234,7 +241,7 @@ func TestSubmitCharacterizeHappyPath(t *testing.T) {
 	sum := sha256.Sum256(img)
 	if sub.Status != models.SubmissionStatusPending || sub.DayKey != "12-08" || sub.Month != 12 || sub.Day != 8 ||
 		sub.SHA256 != hex.EncodeToString(sum[:]) || sub.Width != 32 || sub.Height != 24 ||
-		sub.SubmitterID != "u1" || sub.SubmitterName != "name-u1" || sub.SourceGuildID != "g1" ||
+		sub.SubmitterID != charUser || sub.SubmitterName != "name-"+charUser || sub.SourceGuildID != "g1" ||
 		sub.Title != "Frieren" || sub.MediaType != models.MediaTypeAnime || !sub.IsNSFW ||
 		sub.ReviewChannelID != "rev-ch" || sub.ReviewMessageID != "msg-1" {
 		t.Fatalf("unexpected stored submission: %+v", sub)
@@ -275,7 +282,7 @@ func TestSubmitCharacterizeRejections(t *testing.T) {
 	img := charPNG(t)
 	sum := sha256.Sum256(img)
 	imgSHA := hex.EncodeToString(sum[:])
-	tooLarge := "Image is too large (maximum allowed size is 25 MB)."
+	tooLarge := "Image is too large (maximum allowed size is 8 MB)."
 
 	cases := []struct {
 		name      string
@@ -313,7 +320,7 @@ func TestSubmitCharacterizeRejections(t *testing.T) {
 			body: img,
 			seed: func(t *testing.T, sh *submitHarness) {
 				for n := range maxUserPending {
-					sh.seed(t, "u1", fmt.Sprintf("sha-%d", n), "01-01")
+					sh.seed(t, charUser, fmt.Sprintf("sha-%d", n), "01-01")
 				}
 			},
 			want:     "You already have 5 submissions awaiting review. Please wait for them to be reviewed first.",
@@ -323,7 +330,7 @@ func TestSubmitCharacterizeRejections(t *testing.T) {
 			name:     "review card post fails",
 			body:     img,
 			fail:     map[string]int{charReviewPath: http.StatusForbidden},
-			want:     "Failed to send your submission to the review channel. Please try again.",
+			want:     "Failed to send your submission for review. Please try again.",
 			wantRows: 0, wantCDN: true, wantCard: true,
 		},
 		{
@@ -335,14 +342,14 @@ func TestSubmitCharacterizeRejections(t *testing.T) {
 		{
 			name:     "attachment size over limit",
 			body:     img,
-			attSize:  int(maxSubmitImageBytes) + 1,
+			attSize:  submitapi.MaxImageBytes + 1,
 			want:     tooLarge,
 			wantRows: 0, wantCDN: false,
 		},
 		{
 			name:      "download content length over limit",
 			body:      img,
-			contentLn: maxSubmitImageBytes + 1,
+			contentLn: submitapi.MaxImageBytes + 1,
 			want:      tooLarge,
 			wantRows:  0, wantCDN: true,
 		},
@@ -362,7 +369,7 @@ func TestSubmitCharacterizeRejections(t *testing.T) {
 				attSize = len(tc.body)
 			}
 
-			if got := sh.submit(t, "u1", attSize); got != tc.want {
+			if got := sh.submit(t, charUser, attSize); got != tc.want {
 				t.Fatalf("reply = %q, want %q", got, tc.want)
 			}
 			assertNoNewSubmission(t, sh, tc.wantRows)
@@ -379,7 +386,7 @@ func TestSubmitCharacterizeRejections(t *testing.T) {
 	}
 }
 
-// assertNoNewSubmission checks that u1 owns no rows on 12-08 and the 12-08
+// assertNoNewSubmission checks that charUser owns no rows on 12-08 and the 12-08
 // pending list holds exactly wantRows seeded rows, so a rejected or rolled
 // back submission left nothing behind.
 func assertNoNewSubmission(t *testing.T, sh *submitHarness, wantRows int) {
@@ -392,16 +399,16 @@ func assertNoNewSubmission(t *testing.T, sh *submitHarness, wantRows int) {
 		t.Fatalf("pending rows for 12-08 = %d, want %d", len(pending), wantRows)
 	}
 	for _, p := range pending {
-		if p.SubmitterID == "u1" {
-			t.Fatalf("unexpected u1 row left behind: %+v", p)
+		if p.SubmitterID == charUser {
+			t.Fatalf("unexpected charUser row left behind: %+v", p)
 		}
 	}
 
 	var total int
-	if err := sh.db.SQL().QueryRow(`SELECT COUNT(*) FROM submissions WHERE submitter_id = 'u1' AND day_key = '12-08'`).Scan(&total); err != nil {
-		t.Fatalf("count u1 rows: %v", err)
+	if err := sh.db.SQL().QueryRow(`SELECT COUNT(*) FROM submissions WHERE submitter_id = ? AND day_key = '12-08'`, charUser).Scan(&total); err != nil {
+		t.Fatalf("count charUser rows: %v", err)
 	}
 	if total != 0 {
-		t.Fatalf("u1 has %d rows on 12-08 (any status), want 0", total)
+		t.Fatalf("charUser has %d rows on 12-08 (any status), want 0", total)
 	}
 }

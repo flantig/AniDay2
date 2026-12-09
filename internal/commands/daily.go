@@ -24,7 +24,7 @@ type Handler struct {
 	DB              *store.DB
 	Blobs           store.BlobStore
 	AniList         AniListClient
-	SubmitLimiter   *RateLimiter
+	ReviewPoster    ReviewPoster
 	ReviewChannelID string
 	OwnerUserID     string
 	Location        *time.Location

@@ -55,10 +55,6 @@ func main() {
 	})
 
 	anilistClient := anilist.NewClient(db, anilist.Config{})
-	submitLimiter := commands.NewRateLimiter(
-		commands.DefaultSubmitRateLimit,
-		commands.DefaultSubmitRateWindow,
-	)
 
 	session, err := discordgo.New("Bot " + cfg.token)
 	if err != nil {
@@ -70,7 +66,7 @@ func main() {
 		DB:              db,
 		Blobs:           blobs,
 		AniList:         anilistClient,
-		SubmitLimiter:   submitLimiter,
+		ReviewPoster:    commands.SessionReviewPoster(session),
 		ReviewChannelID: cfg.reviewChannelID,
 		OwnerUserID:     cfg.ownerUserID,
 		Location:        cfg.location,

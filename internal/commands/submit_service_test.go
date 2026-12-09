@@ -1,0 +1,195 @@
+package commands
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+	"github.com/flantig/AniDay2/internal/media"
+	"github.com/flantig/AniDay2/submitapi"
+)
+
+// snowflakeAt builds a Discord ID whose embedded creation time is t.
+func snowflakeAt(t time.Time) string {
+	return strconv.FormatUint(uint64(t.UnixMilli()-discordEpochMs)<<22, 10)
+}
+
+// serviceInput is a valid web-style submission of img for dayKey by charUser.
+func serviceInput(img []byte, dayKey string) SubmitInput {
+	return SubmitInput{
+		DayKey:        dayKey,
+		Image:         img,
+		SubmitterID:   charUser,
+		SubmitterName: "Tester",
+		Source:        "web",
+		Title:         "Frieren",
+		MediaType:     "anime",
+	}
+}
+
+func TestSnowflakeAndAccountAgeBoundary(t *testing.T) {
+	got, err := snowflakeTime("175928847299117063")
+	if err != nil || !got.Equal(time.Date(2016, time.April, 30, 11, 18, 25, 796e6, time.UTC)) {
+		t.Fatalf("snowflakeTime = %v, %v", got, err)
+	}
+
+	created := time.Date(2026, time.September, 8, 15, 4, 5, 0, time.UTC)
+	id := snowflakeAt(created)
+	threeMonths := created.AddDate(0, 3, 0)
+	if accountOldEnough(id, threeMonths.Add(-time.Second)) {
+		t.Fatalf("3 months minus 1s should be too new")
+	}
+	if !accountOldEnough(id, threeMonths) {
+		t.Fatalf("exactly 3 months should be old enough")
+	}
+	for _, bad := range []string{"", "u1", "-5", "99999999999999999999999"} {
+		if accountOldEnough(bad, threeMonths) {
+			t.Fatalf("unparsable id %q should fail closed", bad)
+		}
+	}
+}
+
+func TestSubmitImageRejectsNewAccount(t *testing.T) {
+	sh := newSubmitHarness(t)
+	in := serviceInput(charPNG(t), "12-08")
+	in.SubmitterID = snowflakeAt(sh.h.Now().AddDate(0, -2, 0))
+
+	if res := sh.h.SubmitImage(context.Background(), in); res.Status != submitapi.StatusAccountTooNew {
+		t.Fatalf("status = %q, want account_too_new", res.Status)
+	}
+}
+
+func TestSubmitImageDailyLimitResetsAtEasternMidnight(t *testing.T) {
+	sh := newSubmitHarness(t)
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation: %v", err)
+	}
+	now := time.Date(2026, time.December, 8, 23, 59, 59, 0, loc)
+	sh.h.Location = loc
+	sh.h.Now = func() time.Time { return now }
+
+	first := sh.h.SubmitImage(context.Background(), serviceInput(charPNG(t), "12-08"))
+	if first.Status != submitapi.StatusOK {
+		t.Fatalf("first submit = %+v", first)
+	}
+	sub, _ := sh.db.GetSubmission(context.Background(), first.SubmissionID)
+	if sub == nil || sub.SubmitDay != "2026-12-08" || sub.Source != "web" {
+		t.Fatalf("stored submission = %+v", sub)
+	}
+
+	again := sh.h.SubmitImage(context.Background(), serviceInput(charPNG(t), "12-09"))
+	if again.Status != submitapi.StatusDailyLimit || again.Message != submitMessage(submitapi.StatusDailyLimit, "", 0) {
+		t.Fatalf("second submit same day = %+v", again)
+	}
+
+	now = now.Add(time.Second)
+	if next := sh.h.SubmitImage(context.Background(), serviceInput(charPNG(t), "12-09")); next.Status != submitapi.StatusOK {
+		t.Fatalf("submit after midnight = %+v", next)
+	}
+}
+
+// TestSubmitImageCleansUpAfterParentCancel cancels the caller's context from
+// inside a failing card post. SubmitImage must still delete the row and the
+// staged file, because it works on WithoutCancel and cleans up on a fresh ctx.
+func TestSubmitImageCleansUpAfterParentCancel(t *testing.T) {
+	sh := newSubmitHarness(t)
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sh.h.ReviewPoster = func(string, *discordgo.MessageSend) (*discordgo.Message, error) {
+		cancel()
+		return nil, errors.New("discord down")
+	}
+
+	res := sh.h.SubmitImage(parent, serviceInput(charPNG(t), "12-08"))
+	if res.Status != submitapi.StatusError {
+		t.Fatalf("status = %q, want error", res.Status)
+	}
+	assertNoNewSubmission(t, sh, 0)
+	if n := sh.pendingFiles(t); n != 0 {
+		t.Fatalf("pending files = %d, want 0", n)
+	}
+}
+
+func TestSubmitImageWaitsForDecodeSlot(t *testing.T) {
+	sh := newSubmitHarness(t)
+	release, ok := acquireDecodeSlot(context.Background())
+	if !ok {
+		t.Fatalf("could not take the free decode slot")
+	}
+
+	done := make(chan submitapi.Result, 1)
+	go func() { done <- sh.h.SubmitImage(context.Background(), serviceInput(charPNG(t), "12-08")) }()
+
+	select {
+	case res := <-done:
+		t.Fatalf("SubmitImage finished while the decode slot was held: %+v", res)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case res := <-done:
+		if res.Status != submitapi.StatusOK {
+			t.Fatalf("status after release = %+v", res)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("SubmitImage did not finish after the slot was released")
+	}
+}
+
+func TestAcquireDecodeSlotGivesUpWhenContextEnds(t *testing.T) {
+	release, _ := acquireDecodeSlot(context.Background())
+	defer release()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, ok := acquireDecodeSlot(ctx); ok {
+		t.Fatalf("second acquire should fail while the slot is held")
+	}
+}
+
+func TestEverySubmitStatusHasOneMessage(t *testing.T) {
+	statuses := []string{
+		submitapi.StatusOK, submitapi.StatusDisabled, submitapi.StatusInvalidDate,
+		submitapi.StatusInvalidImage, submitapi.StatusUnsupportedImage, submitapi.StatusTooLarge,
+		submitapi.StatusAccountTooNew, submitapi.StatusDailyLimit, submitapi.StatusDuplicate,
+		submitapi.StatusQueueFull, submitapi.StatusUserPendingLimit, submitapi.StatusBusy,
+		submitapi.StatusError,
+	}
+
+	seen := map[string]string{}
+	for _, st := range statuses {
+		msg := submitMessage(st, "December 08", 7)
+		if msg == "" {
+			t.Fatalf("status %q has no message", st)
+		}
+		if prev, dup := seen[msg]; dup {
+			t.Fatalf("statuses %q and %q share message %q", prev, st, msg)
+		}
+		seen[msg] = st
+	}
+}
+
+func TestMediaRejectionMapping(t *testing.T) {
+	cases := []struct {
+		err     error
+		status  string
+		wantMsg string
+	}{
+		{media.ErrAnimatedWebP, submitapi.StatusUnsupportedImage, "Animated WebP isn't supported; please upload a still image."},
+		{fmt.Errorf("%w: 9000x9000", media.ErrAnimationTooLarge), submitapi.StatusTooLarge, msgAnimTooLarge},
+		{media.ErrOutputTooLarge, submitapi.StatusTooLarge, msgOutputTooLarge},
+		{media.ErrInvalidImage, submitapi.StatusInvalidImage, submitMessage(submitapi.StatusInvalidImage, "", 0)},
+	}
+	for _, tc := range cases {
+		res := mediaRejection(tc.err, "")
+		if res.Status != tc.status || res.Message != tc.wantMsg {
+			t.Fatalf("mediaRejection(%v) = %+v", tc.err, res)
+		}
+	}
+}

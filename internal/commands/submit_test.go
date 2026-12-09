@@ -230,63 +230,6 @@ func TestEditPayloadR2FailoverAndClearAttachments(t *testing.T) {
 	}
 }
 
-func TestRateLimiterSlidingWindowAndMemoryBound(t *testing.T) {
-	now := time.Date(2026, time.December, 8, 12, 0, 0, 0, time.UTC)
-	rl := NewRateLimiter(3, time.Hour)
-	rl.SetClock(func() time.Time { return now })
-
-	for i := range 3 {
-		allowed, retry := rl.Allow("u1")
-		if !allowed || retry != 0 {
-			t.Fatalf("call %d expected (true, 0), got (%v, %v)", i+1, allowed, retry)
-		}
-	}
-
-	// Advance 10m: 4th call blocked with 50m retryAfter; second user remains unaffected.
-	now = now.Add(10 * time.Minute)
-	if allowed, retry := rl.Allow("u1"); allowed || retry != 50*time.Minute {
-		t.Fatalf("4th call expected (false, 50m), got (%v, %v)", allowed, retry)
-	}
-	if allowed, retry := rl.Allow("u2"); !allowed || retry != 0 {
-		t.Fatalf("independent user u2 expected (true, 0), got (%v, %v)", allowed, retry)
-	}
-
-	// Advance past 1h window from original 3 calls: quota resets.
-	now = now.Add(51 * time.Minute)
-	if allowed, retry := rl.Allow("u1"); !allowed || retry != 0 {
-		t.Fatalf("after window expected (true, 0), got (%v, %v)", allowed, retry)
-	}
-
-	// Memory bound: expired buckets are swept and active Sybil floods stay <= maxUsers.
-	bounded := NewRateLimiter(2, time.Hour)
-	bounded.SetClock(func() time.Time { return now })
-	bounded.SetMaxUsers(5)
-
-	for i := range 5 {
-		if ok, _ := bounded.Allow(fmt.Sprintf("stale-%d", i)); !ok {
-			t.Fatalf("expected initial allow for stale-%d", i)
-		}
-	}
-	if bounded.Len() != 5 {
-		t.Fatalf("expected 5 tracked buckets, got %d", bounded.Len())
-	}
-
-	now = now.Add(61 * time.Minute)
-	if ok, _ := bounded.Allow("fresh"); !ok {
-		t.Fatalf("expected fresh allow after window")
-	}
-	if bounded.Len() != 1 {
-		t.Fatalf("expected expired buckets pruned to Len()==1, got %d", bounded.Len())
-	}
-
-	for i := range 25 {
-		bounded.Allow(fmt.Sprintf("sybil-%d", i))
-		if bounded.Len() > 5 {
-			t.Fatalf("rate limiter exceeded maxUsers=5 during flood: Len()=%d", bounded.Len())
-		}
-	}
-}
-
 func TestModalInteractionUnmarshalExtractClampAndAniListRequery(t *testing.T) {
 	// 1. Real Discord Interaction.UnmarshalJSON produces pointer ActionsRow/TextInput.
 	rawModal := []byte(`{

@@ -6,7 +6,7 @@ Pure-Go Discord bot for browsing, moderating community submissions, and automati
 
 - **Pure Go (`CGO_ENABLED=0`)**: built on `github.com/bwmarrin/discordgo` and `modernc.org/sqlite` (WAL mode, no external database server).
 - **Stateless Pagination Buttons**: `More`/`Less`, `Back`, and `Next` encode state directly into button `custom_id`s, surviving bot restarts with zero in-memory collectors.
-- **Community `/submit` Moderation Workflow**: users submit calendar images with optional title/type/NSFW metadata. The bot validates Discord CDN URLs and 25 MB size limits, enforces per-user sliding-window rate limits and queue caps (100 global / 5 per user), deduplicates by SHA-256 and perceptual dHash (Hamming <= 8), enriches metadata via a paced/cached AniList GraphQL client, stages files to `<ANIDAY_DATA_DIR>/pending/`, and posts interactive review cards with `Approve`, `Edit Details`, `Edit Synopsis`, and `Reject` controls.
+- **Community `/submit` Moderation Workflow**: users submit calendar images with optional title/type/NSFW metadata. Images are capped at 8 MB, accounts must be at least 3 months old (from the Discord snowflake), and each user may submit once per day (resetting at midnight in `ANIDAY_TIMEZONE`, stored durably in SQLite so it survives restarts). Queue caps are 100 pending globally and 5 pending per user. The bot strips image metadata (keeping colour data and orientation), converts APNG to a looping GIF, deduplicates by SHA-256 and perceptual dHash (Hamming <= 8), enriches metadata via a paced/cached AniList GraphQL client, stages files to `<ANIDAY_DATA_DIR>/pending/`, and posts interactive review cards with `Approve`, `Edit Details`, `Edit Synopsis`, and `Reject` controls.
 - **Dual-Gate NSFW Controls**: NSFW entries are disabled by default. Even after a server administrator runs `/nsfw on`, NSFW entries appear only in age-restricted (NSFW-marked) channels or threads inside age-restricted parent channels.
 - **70% Cloudflare R2 Free-Tier Budget Guard & Local Failover**: serves local images from `<ANIDAY_DATA_DIR>/images/` or links to Cloudflare R2 when `ANIDAY_R2_PUBLIC_BASE_URL` is configured. `R2Guard` caps storage (7 GB), monthly Class A ops (700k), and monthly Class B reads (7M) at 70% of Cloudflare's free tier, optionally reconciles with Cloudflare GraphQL analytics every 15 minutes, and automatically fails over to local Discord attachment uploads if the read budget is exhausted.
 - **Idempotent Daily Scheduler**: posts once per calendar day at each guild's configured hour and sub-minute delay in `ANIDAY_TIMEZONE` (default `00:00:10 America/New_York`), tracking `last_posted_date` to prevent duplicate broadcasts across restarts.
@@ -55,8 +55,10 @@ Pure-Go Discord bot for browsing, moderating community submissions, and automati
     │   ├── daily.go             # /daily, /yesterday, /random, and button handlers
     │   ├── admin.go             # /auto and /nsfw handlers with server-side permission checks
     │   ├── discord.go           # Dual-gate NSFW check and Discord response helpers
-    │   ├── ratelimit.go         # Bounded sliding-window per-user rate limiter
-    │   ├── submit.go            # /submit command handler
+    │   ├── account_age.go       # Snowflake creation time and 3-month account-age rule
+    │   ├── submit.go            # /submit command handler (Discord checks, download)
+    │   ├── submit_service.go    # SubmitImage: shared submit rules for Discord and web
+    │   ├── submit_messages.go   # Every user-facing submit status message
     │   ├── submit_review.go     # Review button handlers (approve, edit, synopsis, reject)
     │   ├── submit_modals.go     # Review edit modal builders and submit handlers
     │   └── submit_helpers.go    # Shared dedupe, AniList, reviewer auth, and card updates
@@ -93,7 +95,7 @@ Without Doppler, AniDay2 optionally loads `ANIDAY_ENV_FILE` (errors if explicitl
 | `ANIDAY_ENV_FILE` | (optional) | Explicit env file path (overrides `~/.config/aniday/env` and `./.env`). |
 | `ANIDAY_DATA_DIR` | `./data` | Directory containing `aniday.db`, `images/`, and `pending/`. |
 | `ANIDAY_DB_PATH` | `<ANIDAY_DATA_DIR>/aniday.db` | Optional explicit path to the SQLite database. |
-| `ANIDAY_TIMEZONE` | `America/New_York` | IANA timezone for daily posts and `/daily` / `/yesterday` rollover (`Local` is rejected). |
+| `ANIDAY_TIMEZONE` | `America/New_York` | IANA timezone for daily posts, `/daily` / `/yesterday` rollover and the once-per-day submit limit reset (`Local` is rejected). |
 | `ANIDAY_POST_HOUR` | `0` | Default hour (`0` to `23` in `ANIDAY_TIMEZONE`) used when `/auto on` subscribes a guild. |
 | `ANIDAY_POST_DELAY_SECONDS` | `10` | Sub-minute delay (`0` to `59` seconds past the scheduled hour) before posting. |
 | `ANIDAY_GUILD_ID` | (empty) | Optional guild ID for instant slash-command registration during development. |

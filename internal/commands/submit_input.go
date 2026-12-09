@@ -6,35 +6,30 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/flantig/AniDay2/internal/helpers"
 	"github.com/flantig/AniDay2/internal/media"
-	"github.com/flantig/AniDay2/internal/models"
+	"github.com/flantig/AniDay2/submitapi"
 )
 
 type validatedSubmit struct {
-	reviewChannelID string
-	month           int
-	day             int
-	dayKey          string
-	dayLabel        string
-	attachment      *discordgo.MessageAttachment
-	submitterID     string
-	submitterName   string
-	title           string
-	mediaType       string
-	userNSFW        bool
+	dayKey        string
+	attachment    *discordgo.MessageAttachment
+	submitterID   string
+	submitterName string
+	title         string
+	mediaType     string
+	userNSFW      bool
 }
 
-// validateSubmitInput runs all cheap /submit checks (review channel enabled,
-// date parsing, attachment size <= 25 MB, Discord CDN URL check, and per-user
-// rate limit) before deferring, downloading image bytes, or calling AniList.
+// validateSubmitInput runs the Discord-only /submit checks (submissions
+// enabled, date parsing, attachment present, size <= submitapi.MaxImageBytes,
+// Discord CDN URL) before deferring or downloading. Every other rule,
+// including account age and the daily limit, lives in SubmitImage.
 func (h *Handler) validateSubmitInput(i *discordgo.InteractionCreate) (validatedSubmit, string) {
-	reviewCh := strings.TrimSpace(h.ReviewChannelID)
-	if reviewCh == "" {
-		return validatedSubmit{}, "Community submissions are currently disabled."
+	if strings.TrimSpace(h.ReviewChannelID) == "" {
+		return validatedSubmit{}, submitMessage(submitapi.StatusDisabled, "", 0)
 	}
 
 	rawDate := strings.TrimSpace(optionString(i, "date"))
@@ -42,53 +37,32 @@ func (h *Handler) validateSubmitInput(i *discordgo.InteractionCreate) (validated
 		return validatedSubmit{}, "Please provide a calendar date (e.g. MM-DD, Dec 08, or yesterday)."
 	}
 
-	dayKey, dayLabel, err := helpers.ParseUserDate(rawDate, h.nowLocal())
+	dayKey, _, err := helpers.ParseUserDate(rawDate, h.nowLocal())
 	if err != nil {
 		return validatedSubmit{}, err.Error()
-	}
-	month, day, err := parseDayKeyParts(dayKey)
-	if err != nil {
-		return validatedSubmit{}, "Invalid calendar date."
 	}
 
 	att := optionAttachment(i, "image")
 	if att == nil {
 		return validatedSubmit{}, "Please attach an image file to submit."
 	}
-	if int64(att.Size) > maxSubmitImageBytes {
-		return validatedSubmit{}, "Image is too large (maximum allowed size is 25 MB)."
+	if att.Size > submitapi.MaxImageBytes {
+		return validatedSubmit{}, msgTooLarge
 	}
 	if err := media.ValidateDiscordAttachmentURL(att.URL); err != nil {
 		return validatedSubmit{}, "Attachment URL must come from Discord CDN over HTTPS."
 	}
 
 	submitterID, submitterName := interactionUser(i)
-	if h.SubmitLimiter != nil && submitterID != "" {
-		if allowed, retryAfter := h.SubmitLimiter.Allow(submitterID); !allowed {
-			return validatedSubmit{}, fmt.Sprintf(
-				"You have reached the submission rate limit. Please try again in %s.",
-				formatRetryAfter(retryAfter),
-			)
-		}
-	}
-
-	mediaType, ok := normalizeSubmitMediaType(optionString(i, "media_type"))
-	if !ok {
-		mediaType = models.MediaTypeUnknown
-	}
 
 	return validatedSubmit{
-		reviewChannelID: reviewCh,
-		month:           month,
-		day:             day,
-		dayKey:          dayKey,
-		dayLabel:        dayLabel,
-		attachment:      att,
-		submitterID:     submitterID,
-		submitterName:   submitterName,
-		title:           strings.TrimSpace(optionString(i, "title")),
-		mediaType:       mediaType,
-		userNSFW:        optionBool(i, "nsfw"),
+		dayKey:        dayKey,
+		attachment:    att,
+		submitterID:   submitterID,
+		submitterName: submitterName,
+		title:         strings.TrimSpace(optionString(i, "title")),
+		mediaType:     optionString(i, "media_type"),
+		userNSFW:      optionBool(i, "nsfw"),
 	}, ""
 }
 
@@ -139,7 +113,7 @@ func optionBool(i *discordgo.InteractionCreate, name string) bool {
 func downloadErrorMessage(err error) string {
 	switch {
 	case errors.Is(err, media.ErrAttachmentTooLarge):
-		return "Image is too large (maximum allowed size is 25 MB)."
+		return msgTooLarge
 	case errors.Is(err, media.ErrNonImageAttachment):
 		return "Attached file is not a supported image (PNG, JPEG, GIF, or WebP)."
 	case errors.Is(err, media.ErrDisallowedAttachmentURL):
@@ -147,19 +121,4 @@ func downloadErrorMessage(err error) string {
 	default:
 		return "Failed to download the attached image. Please try again."
 	}
-}
-
-// formatRetryAfter formats cooldown durations concisely for rate-limit replies,
-// clamping sub-second waits to "1s" and rounding minute waits up to whole minutes.
-func formatRetryAfter(d time.Duration) string {
-	if d <= time.Minute {
-		secs := int(d.Round(time.Second).Seconds())
-		if secs < 1 {
-			secs = 1
-		}
-		return fmt.Sprintf("%ds", secs)
-	}
-
-	mins := int((d + time.Minute - 1) / time.Minute)
-	return fmt.Sprintf("%dm", mins)
 }
