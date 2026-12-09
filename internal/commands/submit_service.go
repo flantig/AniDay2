@@ -46,7 +46,7 @@ type SubmitInput struct {
 type ReviewPoster func(channelID string, msg *discordgo.MessageSend) (*discordgo.Message, error)
 
 // SubmitImage runs every submit rule for both paths and returns exactly one
-// Result. Order: admission checks (enabled, account age, date, daily
+// Result. Order: admission checks (enabled, date, account age, daily
 // pre-check), then strip and analyze under the decode semaphore, then dedupe,
 // AniList enrichment and queueing. It runs on WithoutCancel(parent) with a
 // 45 s timeout so a dropped caller cannot abandon a half-written submission.
@@ -84,15 +84,10 @@ func (h *Handler) SubmitImage(parent context.Context, in SubmitInput) submitapi.
 }
 
 // admitSubmission runs the cheap checks that need no image work and builds
-// the submission row, whose submit_day comes from usedTodaysSlot.
+// the submission row, whose submit_day comes from checkSubmitter.
 func (h *Handler) admitSubmission(ctx context.Context, in SubmitInput) (models.Submission, submitapi.Result) {
 	if strings.TrimSpace(h.ReviewChannelID) == "" || h.ReviewPoster == nil {
 		return models.Submission{}, reject(submitapi.StatusDisabled, "")
-	}
-
-	now := h.nowLocal()
-	if !accountOldEnough(in.SubmitterID, now) {
-		return models.Submission{}, reject(submitapi.StatusAccountTooNew, "")
 	}
 
 	month, day, err := parseDayKeyParts(in.DayKey)
@@ -101,13 +96,9 @@ func (h *Handler) admitSubmission(ctx context.Context, in SubmitInput) (models.S
 	}
 	dayLabel := helpers.FormatDayLabel(in.DayKey)
 
-	submitDay, taken, err := h.usedTodaysSlot(ctx, in.SubmitterID, now)
-	if err != nil {
-		h.logf("submit daily limit check failed: %v", err)
-		return models.Submission{}, reject(submitapi.StatusError, dayLabel)
-	}
-	if taken {
-		return models.Submission{}, reject(submitapi.StatusDailyLimit, dayLabel)
+	submitDay, res := h.checkSubmitter(ctx, in.SubmitterID, h.nowLocal(), dayLabel)
+	if res.Status != "" {
+		return models.Submission{}, res
 	}
 
 	mediaType, ok := normalizeSubmitMediaType(in.MediaType)
@@ -130,15 +121,28 @@ func (h *Handler) admitSubmission(ctx context.Context, in SubmitInput) (models.S
 	}, submitapi.Result{}
 }
 
-// usedTodaysSlot runs the one-per-day lookup for submitterID. submit_day is
-// now's date in h.Location, so the limit rolls over at local midnight like
-// the daily post; it is returned for the new row. The lookup is only a
-// pre-check: CreateSubmission enforces the limit authoritatively.
-func (h *Handler) usedTodaysSlot(ctx context.Context, submitterID string, now time.Time) (submitDay string, taken bool, err error) {
-	submitDay = now.Format("2006-01-02")
-	taken, err = h.DB.HasSubmissionOnDay(ctx, submitterID, submitDay)
+// checkSubmitter runs the per-submitter rules that need no image, cheapest
+// first: account age, then the one-per-day lookup. submit_day is now's date
+// in h.Location, so the limit rolls over at local midnight like the daily
+// post, and it is returned for the new row. handleSubmit runs this before
+// downloading and SubmitImage runs it again; CreateSubmission stays the
+// authoritative daily check. A failed lookup is logged as StatusError.
+func (h *Handler) checkSubmitter(ctx context.Context, submitterID string, now time.Time, dayLabel string) (string, submitapi.Result) {
+	if !accountOldEnough(submitterID, now) {
+		return "", reject(submitapi.StatusAccountTooNew, "")
+	}
 
-	return submitDay, taken, err
+	submitDay := now.Format("2006-01-02")
+	taken, err := h.DB.HasSubmissionOnDay(ctx, submitterID, submitDay)
+	switch {
+	case err != nil:
+		h.logf("submit daily limit check failed: %v", err)
+		return "", reject(submitapi.StatusError, dayLabel)
+	case taken:
+		return "", reject(submitapi.StatusDailyLimit, dayLabel)
+	}
+
+	return submitDay, submitapi.Result{}
 }
 
 // processImage holds the decode semaphore across StripMetadata (which may

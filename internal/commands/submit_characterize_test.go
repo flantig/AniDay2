@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -289,6 +290,7 @@ func TestSubmitCharacterizeRejections(t *testing.T) {
 		body      []byte
 		contentLn int64
 		attSize   int
+		user      string // defaults to charUser
 		seed      func(t *testing.T, sh *submitHarness)
 		fail      map[string]int
 		want      string
@@ -334,6 +336,13 @@ func TestSubmitCharacterizeRejections(t *testing.T) {
 			wantRows: 0, wantCDN: false,
 		},
 		{
+			name:     "too-new account skips the download",
+			user:     snowflakeAt(time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)),
+			body:     img,
+			want:     submitMessage(submitapi.StatusAccountTooNew, "", 0),
+			wantRows: 0, wantCDN: false,
+		},
+		{
 			name:     "review card post fails",
 			body:     img,
 			fail:     map[string]int{charReviewPath: http.StatusForbidden},
@@ -376,7 +385,8 @@ func TestSubmitCharacterizeRejections(t *testing.T) {
 				attSize = len(tc.body)
 			}
 
-			if got := sh.submit(t, charUser, attSize); got != tc.want {
+			user := cmp.Or(tc.user, charUser)
+			if got := sh.submit(t, user, attSize); got != tc.want {
 				t.Fatalf("reply = %q, want %q", got, tc.want)
 			}
 			assertNoNewSubmission(t, sh, tc.wantRows)

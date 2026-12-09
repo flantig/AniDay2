@@ -11,11 +11,11 @@ import (
 
 // handleSubmit processes /submit: runs the Discord-only checks in
 // validateSubmitInput before deferring ephemerally, skips the download when
-// usedTodaysSlot says today's slot is gone (a failed lookup just proceeds),
-// downloads the attachment (capped at submitapi.MaxImageBytes), then hands
-// everything else to SubmitImage, which repeats the daily check, and shows
-// its message. The download has its own submitTimeout; SubmitImage starts a
-// fresh one.
+// checkSubmitter rejects the submitter (too-new account or today's slot used;
+// a failed lookup just proceeds), downloads the attachment (capped at
+// submitapi.MaxImageBytes), then hands everything else to SubmitImage, which
+// repeats those checks, and shows its message. The download has its own
+// submitTimeout; SubmitImage starts a fresh one.
 func (h *Handler) handleSubmit(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	req, rejectMsg := h.validateSubmitInput(i)
 	if rejectMsg != "" {
@@ -31,10 +31,8 @@ func (h *Handler) handleSubmit(s *discordgo.Session, i *discordgo.InteractionCre
 	ctx, cancel := context.WithTimeout(context.Background(), submitTimeout)
 	defer cancel()
 
-	if _, taken, err := h.usedTodaysSlot(ctx, req.submitterID, h.nowLocal()); err != nil {
-		h.logf("submit daily pre-check failed: %v", err)
-	} else if taken {
-		h.editText(s, i, submitMessage(submitapi.StatusDailyLimit, "", 0))
+	if _, res := h.checkSubmitter(ctx, req.submitterID, h.nowLocal(), ""); res.Status != "" && res.Status != submitapi.StatusError {
+		h.editText(s, i, res.Message)
 		return
 	}
 
