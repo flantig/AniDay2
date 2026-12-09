@@ -18,7 +18,11 @@ const (
 	// SubmitPath is the only route; the web signs and POSTs multipart here.
 	SubmitPath = "/internal/v1/submissions"
 
-	shutdownTimeout = 10 * time.Second
+	// readTimeout caps reading a request; a request that arrived just before
+	// shutdown may still be reading, then runs SubmitImage, so the graceful
+	// wait covers both (70 s with today's values).
+	readTimeout     = 20 * time.Second
+	shutdownTimeout = readTimeout + commands.MaxSubmitDuration
 )
 
 // NewServer builds the internal API server with the timeouts from the plan:
@@ -33,7 +37,7 @@ func NewServer(addr string, secret []byte, h *commands.Handler, logger *log.Logg
 		Addr:              addr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       20 * time.Second,
+		ReadTimeout:       readTimeout,
 		WriteTimeout:      55 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,

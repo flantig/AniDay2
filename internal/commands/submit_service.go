@@ -20,7 +20,13 @@ const (
 	submitTimeout     = 45 * time.Second
 	cleanupTimeout    = 5 * time.Second
 	decodeWaitTimeout = 20 * time.Second
+	orphanAge         = 10 * time.Minute
 )
+
+// MaxSubmitDuration bounds one SubmitImage call: everything, decode wait
+// included, runs under submitTimeout, and a failed post then rolls back on a
+// fresh cleanupTimeout context. Graceful shutdown must wait at least this.
+const MaxSubmitDuration = submitTimeout + cleanupTimeout
 
 // decodeSlots is the process-wide decode semaphore (size 1): metadata
 // stripping, APNG to GIF conversion and image analysis are the only
@@ -263,6 +269,26 @@ func (h *Handler) rollbackSubmission(subID int64, pendingKey string) {
 	if err := h.DB.DeleteSubmission(ctx, subID); err != nil {
 		h.logf("submit rollback delete sub=%d failed: %v", subID, err)
 	}
+}
+
+// SweepOrphanedSubmissions runs once at startup, before any submit can be in
+// flight. It deletes pending rows older than orphanAge that never recorded a
+// review card, then their staged files (missing files are fine), and logs the
+// count. A file that fails to delete is logged and does not stop the sweep.
+func (h *Handler) SweepOrphanedSubmissions(ctx context.Context) (int, error) {
+	keys, err := h.DB.DeleteOrphanedPending(ctx, h.nowLocal().Add(-orphanAge))
+	if err != nil {
+		return 0, err
+	}
+
+	for _, key := range keys {
+		if err := h.Blobs.DeletePending(ctx, key); err != nil {
+			h.logf("orphan sweep delete pending %q failed: %v", key, err)
+		}
+	}
+	h.logf("orphan sweep removed %d pending submissions without a review card", len(keys))
+
+	return len(keys), nil
 }
 
 // reviewCardMessage builds the moderator card with the staged image attached

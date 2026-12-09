@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/flantig/AniDay2/internal/models"
 	"github.com/flantig/AniDay2/internal/store"
@@ -431,6 +432,49 @@ func TestMigrateSubmissionsTwice(t *testing.T) {
 		}
 		if err := db.Close(); err != nil {
 			t.Fatalf("pass %d: close: %v", pass, err)
+		}
+	}
+}
+
+// TestDeleteOrphanedPending keeps rows that have a review card, are not
+// pending, or are newer than the cutoff, and deletes only old card-less
+// pending rows, returning their pending keys.
+func TestDeleteOrphanedPending(t *testing.T) {
+	db, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+
+	ids := map[string]int64{}
+	for _, name := range []string{"orphan", "fresh", "carded", "rejected"} {
+		sub := sampleSubmission("u-"+name, "sha-"+name, "12-08", name+".png")
+		if ids[name], err = db.CreateSubmission(ctx, &sub, 10, 5); err != nil {
+			t.Fatalf("CreateSubmission %s: %v", name, err)
+		}
+	}
+	old := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+	for _, name := range []string{"orphan", "carded", "rejected"} {
+		if _, err := db.SQL().Exec(`UPDATE submissions SET created_at = ? WHERE id = ?`, old, ids[name]); err != nil {
+			t.Fatalf("age %s: %v", name, err)
+		}
+	}
+	if err := db.SetSubmissionReviewMessage(ctx, ids["carded"], "rev", "msg"); err != nil {
+		t.Fatalf("SetSubmissionReviewMessage: %v", err)
+	}
+	if _, err := db.RejectSubmission(ctx, ids["rejected"]); err != nil {
+		t.Fatalf("RejectSubmission: %v", err)
+	}
+
+	keys, err := db.DeleteOrphanedPending(ctx, time.Now().Add(-10*time.Minute))
+	if err != nil || len(keys) != 1 || keys[0] != "orphan.png" {
+		t.Fatalf("DeleteOrphanedPending = %v, %v; want [orphan.png]", keys, err)
+	}
+	for name, id := range ids {
+		got, err := db.GetSubmission(ctx, id)
+		if err != nil || (got == nil) != (name == "orphan") {
+			t.Fatalf("%s: row present = %v, err %v", name, got != nil, err)
 		}
 	}
 }

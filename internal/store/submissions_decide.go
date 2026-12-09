@@ -188,3 +188,50 @@ func (db *DB) ApproveSubmission(
 
 	return entryID, pendingKey, nil
 }
+
+// DeleteOrphanedPending removes pending rows that never recorded a review
+// card (empty review_message_id) and were created before cutoff, as left by
+// a crash or shutdown mid-submit. created_at is compared in Go because
+// RFC3339Nano text does not sort reliably. Returns the deleted rows'
+// pending keys so the caller can remove their staged files.
+func (db *DB) DeleteOrphanedPending(ctx context.Context, cutoff time.Time) ([]string, error) {
+	var keys []string
+	err := db.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		rows, err := conn.QueryContext(
+			ctx,
+			`SELECT id, pending_key, created_at FROM submissions WHERE status = ? AND review_message_id = ''`,
+			models.SubmissionStatusPending,
+		)
+		if err != nil {
+			return err
+		}
+
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			var key, created string
+			if err := rows.Scan(&id, &key, &created); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if parseTime(created).Before(cutoff) {
+				ids, keys = append(ids, id), append(keys, key)
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+
+		for _, id := range ids {
+			if _, err := conn.ExecContext(ctx, `DELETE FROM submissions WHERE id = ?`, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("store: delete orphaned pending: %w", err)
+	}
+
+	return keys, nil
+}

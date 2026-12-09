@@ -78,6 +78,10 @@ func main() {
 		Logger:          logger,
 	}
 
+	if _, err := cmdHandler.SweepOrphanedSubmissions(context.Background()); err != nil {
+		logger.Printf("orphan sweep failed: %v", err)
+	}
+
 	session.AddHandler(events.NewInteractionHandler(cmdHandler))
 	session.AddHandler(events.NewGuildDeleteHandler(db, logger))
 

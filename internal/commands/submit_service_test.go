@@ -223,3 +223,25 @@ func TestDecodeSlotFreedWhenConversionCancelled(t *testing.T) {
 	}
 	release()
 }
+
+// TestSweepOrphanedSubmissions ages one card-less pending row past orphanAge
+// and checks the startup sweep removes both the row and its staged file.
+func TestSweepOrphanedSubmissions(t *testing.T) {
+	sh := newSubmitHarness(t)
+	ctx := context.Background()
+	sh.seed(t, "u-orphan", "sha-orphan", "12-08", "")
+	if err := sh.h.Blobs.PutPending(ctx, "seed_sha-orphan", []byte("staged")); err != nil {
+		t.Fatalf("PutPending: %v", err)
+	}
+	old := sh.h.Now().Add(-orphanAge - time.Minute).UTC().Format(time.RFC3339Nano)
+	if _, err := sh.db.SQL().Exec(`UPDATE submissions SET created_at = ?`, old); err != nil {
+		t.Fatalf("age row: %v", err)
+	}
+
+	if n, err := sh.h.SweepOrphanedSubmissions(ctx); err != nil || n != 1 {
+		t.Fatalf("sweep = %d, %v; want 1", n, err)
+	}
+	if pending, _ := sh.db.ListPendingByDayKey(ctx, "12-08"); len(pending) != 0 || sh.pendingFiles(t) != 0 {
+		t.Fatalf("left %d rows and %d files", len(pending), sh.pendingFiles(t))
+	}
+}

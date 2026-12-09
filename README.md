@@ -138,6 +138,7 @@ When `ANIDAY_INTERNAL_ADDR` is set, the bot serves `POST /internal/v1/submission
 - **Auth**: `X-Submit-Timestamp` (Unix seconds, within 300 s) and `X-Submit-Signature`, the hex HMAC-SHA256 from `submitapi.Sign` over the raw body using `ANIDAY_INTERNAL_SUBMIT_SECRET`. Bad or stale signatures get 401.
 - **Body**: `multipart/form-data` with a `meta` part (JSON `submitapi.Meta`, at most 4 KiB) and an `image` part (at most 8 MB). Malformed requests get 400; oversize ones get 413.
 - **Result**: every business outcome is HTTP 200 with a JSON `submitapi.Result` (`status`, `message`, `day_label`, `submission_id`). The bot applies the same rules as `/submit` and records the source as `web`, shown as `Source: pelicanhouse.cc` on the review card.
+- **Shutdown**: on SIGTERM the API stops accepting requests and waits up to 70 s (the 20 s request read timeout plus the 50 s worst case of one submission, `commands.MaxSubmitDuration`) for in-flight submissions to finish. Docker sends SIGKILL after 10 s by default, so set `stop_grace_period: 80s` (at least 70 s) on the bot service in compose. On startup the bot deletes pending submissions older than 10 minutes that never got a review card, along with their staged files, and logs how many it removed.
 
 ## Local vs Cloudflare R2 Serving & 70% Budget Guard
 
