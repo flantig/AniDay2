@@ -97,23 +97,16 @@ func formatInfo(entry models.Entry) string {
 	return strings.Join(lines, "\n")
 }
 
-// formatLinks joins non-empty AniList links and community submitter credits
-// with " | ". Community credits sanitize markdown and Discord mentions so
-// untrusted usernames cannot inject formatting or pings.
+// formatLinks renders the AniList link for public entry posts, or "" when
+// there is none. Community submitters are deliberately not credited in
+// public; entries.source_author is still stored and moderators see the
+// submitter on the private review card.
 func formatLinks(entry models.Entry) string {
-	var parts []string
-
 	if url := strings.TrimSpace(entry.AniListURL); url != "" {
-		parts = append(parts, fmt.Sprintf("[AniList](%s)", url))
+		return fmt.Sprintf("[AniList](%s)", url)
 	}
 
-	if entry.Method == models.MethodCommunity {
-		if credit := sanitizeCredit(entry.SourceAuthor); credit != "" {
-			parts = append(parts, fmt.Sprintf("Submitted by %s", credit))
-		}
-	}
-
-	return strings.Join(parts, " | ")
+	return ""
 }
 
 // sanitizeCredit collapses whitespace, clamps length, escapes Discord markdown

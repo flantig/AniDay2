@@ -47,9 +47,9 @@ Pure-Go Discord bot for browsing, moderating community submissions, and automati
     │   ├── dates.go             # User date parsing (MM-DD, Dec 08, Feb 29, yesterday)
     │   ├── buttons.go           # Stateless pagination button codec and action row
     │   ├── embeds.go            # Entry payload and R2-to-local failover attachment builder
-    │   ├── format.go            # Synopsis spoiler sanitization, info formatting, credits
+    │   ├── format.go            # Synopsis spoiler sanitization, info formatting, name escaping
     │   ├── review_buttons.go    # Moderation review button codec and action row
-    │   └── review_embeds.go     # Moderator review card embed builder
+    │   └── review_embeds.go     # Moderator review card embed (submitter and source are private here)
     ├── commands/
     │   ├── registry.go          # Slash command definitions for bulk overwrite
     │   ├── daily.go             # /daily, /yesterday, /random, and button handlers

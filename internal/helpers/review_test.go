@@ -247,7 +247,7 @@ func TestBuildReviewEmbedStatusesTruncationAndFields(t *testing.T) {
 	}
 }
 
-func TestBuildEntryPayloadCommunityCreditSanitization(t *testing.T) {
+func TestBuildEntryPayloadOmitsCommunityCredit(t *testing.T) {
 	blobs := &stubBlobStore{
 		data: map[string][]byte{
 			"12-08/pic.png": []byte("png"),
@@ -259,7 +259,7 @@ func TestBuildEntryPayloadCommunityCreditSanitization(t *testing.T) {
 		StorageKey:   "12-08/pic.png",
 		Title:        "Community Pick",
 		Method:       models.MethodCommunity,
-		SourceAuthor: "@everyone <@12345> *bold* _it_ `c` [x](y) | ~z~",
+		SourceAuthor: "secret-submitter",
 	}
 
 	payload, err := helpers.BuildEntryPayload(context.Background(), blobs, entry, 0, 1, true)
@@ -270,31 +270,53 @@ func TestBuildEntryPayloadCommunityCreditSanitization(t *testing.T) {
 		t.Fatalf("expected expanded Synopsis and Info fields, got %d", len(payload.Embed.Fields))
 	}
 
-	info := payload.Embed.Fields[1].Value
-	if !strings.Contains(info, "Submitted by ") {
-		t.Fatalf("expected community submitter credit in Info: %s", info)
+	for _, field := range payload.Embed.Fields {
+		if strings.Contains(field.Value, "Submitted by") || strings.Contains(field.Value, "secret-submitter") {
+			t.Fatalf("public post credits the submitter in %q:\n%s", field.Name, field.Value)
+		}
+	}
+}
+
+// TestReviewCardSubmitterSanitization covers sanitizeCredit, which now only
+// renders the submitter on the private review card.
+func TestReviewCardSubmitterSanitization(t *testing.T) {
+	sub := models.Submission{
+		ID:            7,
+		DayKey:        "12-08",
+		SubmitterID:   "99",
+		SubmitterName: "@everyone <@12345> *bold* _it_ `c` [x](y) | ~z~",
 	}
 
-	// Verify dangerous mentions and raw markdown characters are neutralized.
+	details := helpers.BuildReviewEmbed(sub, "").Fields[0].Value
 	for _, forbidden := range []string{"@everyone", "<@12345>", "*bold*", "_it_", "`c`", "[x]"} {
-		if strings.Contains(info, forbidden) {
-			t.Fatalf("Info contains unsanitized sequence %q:\n%s", forbidden, info)
+		if strings.Contains(details, forbidden) {
+			t.Fatalf("Details contains unsanitized sequence %q:\n%s", forbidden, details)
 		}
 	}
 	for _, escaped := range []string{"@\u200beveryone", "\\<@\u200b12345\\>", "\\*bold\\*", "\\_it\\_", "\\`c\\`", "\\[x\\]"} {
-		if !strings.Contains(info, escaped) {
-			t.Fatalf("Info missing escaped token %q:\n%s", escaped, info)
+		if !strings.Contains(details, escaped) {
+			t.Fatalf("Details missing escaped token %q:\n%s", escaped, details)
 		}
 	}
 
 	// Multi-byte long submitter name clamps cleanly without invalid UTF-8.
-	entry.SourceAuthor = strings.Repeat("界", 120)
-	clampedPayload, err := helpers.BuildEntryPayload(context.Background(), blobs, entry, 0, 1, true)
-	if err != nil {
-		t.Fatalf("BuildEntryPayload long credit: %v", err)
+	sub.SubmitterName = strings.Repeat("界", 120)
+	clamped := helpers.BuildReviewEmbed(sub, "").Fields[0].Value
+	if !utf8.ValidString(clamped) || !strings.Contains(clamped, "...") {
+		t.Fatalf("expected valid UTF-8 truncated submitter, got %q", clamped)
 	}
-	clampedInfo := clampedPayload.Embed.Fields[1].Value
-	if !utf8.ValidString(clampedInfo) || !strings.Contains(clampedInfo, "...") {
-		t.Fatalf("expected valid UTF-8 truncated credit, got %q", clampedInfo)
+}
+
+func TestReviewCardSourceLine(t *testing.T) {
+	cases := map[string]string{
+		"":                             "**Source:** Discord",
+		models.SubmissionSourceDiscord: "**Source:** Discord",
+		models.SubmissionSourceWeb:     "**Source:** pelicanhouse.cc",
+	}
+	for source, want := range cases {
+		sub := models.Submission{ID: 1, DayKey: "12-08", Source: source}
+		if details := helpers.BuildReviewEmbed(sub, "").Fields[0].Value; !strings.Contains(details, want) {
+			t.Fatalf("source %q: details missing %q:\n%s", source, want, details)
+		}
 	}
 }

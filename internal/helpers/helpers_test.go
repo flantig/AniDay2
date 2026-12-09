@@ -300,7 +300,7 @@ func TestBuildEntryPayloadExpandedSanitizationAndModes(t *testing.T) {
 		t.Fatalf("unexpected Reddit link or non-community author in info: %q", info)
 	}
 
-	// Community entry with AniListURL joins AniList link and submitter credit.
+	// Community entry shows only the AniList link: submitters are never credited publicly.
 	communityEntry := entry
 	communityEntry.Method = models.MethodCommunity
 	communityEntry.SourceAuthor = "kurisu"
@@ -309,8 +309,9 @@ func TestBuildEntryPayloadExpandedSanitizationAndModes(t *testing.T) {
 		t.Fatalf("BuildEntryPayload community: %v", err)
 	}
 	communityInfo := communityPayload.Embed.Fields[1].Value
-	if !strings.Contains(communityInfo, "[AniList](https://anilist.co/manga/1) | Submitted by kurisu") {
-		t.Fatalf("expected joined AniList and community credit, got %q", communityInfo)
+	if !strings.Contains(communityInfo, "[AniList](https://anilist.co/manga/1)") ||
+		strings.Contains(communityInfo, "Submitted by") || strings.Contains(communityInfo, "kurisu") {
+		t.Fatalf("expected AniList link without community credit, got %q", communityInfo)
 	}
 
 	// R2 public URL mode omits local attachment and links directly.

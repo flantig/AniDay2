@@ -75,8 +75,9 @@ func reviewStatusStyle(status string) (string, int) {
 }
 
 // formatReviewDetails renders the moderator Details field (date, media type,
-// NSFW, score, genres, episode/chapter length, AniList link, and sanitized
-// submitter credit) using Chapters for MANGA when available.
+// NSFW, score, genres, episode/chapter length, AniList link, sanitized
+// submitter credit and submission source) using Chapters for MANGA when
+// available.
 func formatReviewDetails(sub models.Submission, dayLabel string) string {
 	mediaType := strings.TrimSpace(sub.MediaType)
 	if mediaType == "" {
@@ -134,6 +135,7 @@ func formatReviewDetails(sub models.Submission, dayLabel string) string {
 	} else {
 		lines = append(lines, fmt.Sprintf("**Submitted by:** %s", submitter))
 	}
+	lines = append(lines, fmt.Sprintf("**Source:** %s", reviewSourceLabel(sub.Source)))
 
 	return strings.Join(lines, "\n")
 }
@@ -144,4 +146,14 @@ func formatReviewFooter(statusLabel string, width, height int) string {
 	}
 
 	return fmt.Sprintf("Status: %s", statusLabel)
+}
+
+// reviewSourceLabel names where a submission came from on the review card.
+// Rows from before web submissions have an empty source and came from Discord.
+func reviewSourceLabel(source string) string {
+	if source == models.SubmissionSourceWeb {
+		return "pelicanhouse.cc"
+	}
+
+	return "Discord"
 }
