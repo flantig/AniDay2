@@ -69,6 +69,7 @@ func main() {
 		Blobs:           blobs,
 		AniList:         anilistClient,
 		ReviewPoster:    commands.SessionReviewPoster(session),
+		ReviewDeleter:   commands.SessionReviewDeleter(session),
 		ReviewChannelID: cfg.reviewChannelID,
 		OwnerUserID:     cfg.ownerUserID,
 		Location:        cfg.location,

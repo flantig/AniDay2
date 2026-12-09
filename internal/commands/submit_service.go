@@ -202,9 +202,10 @@ func acquireDecodeSlot(ctx context.Context) (release func(), ok bool) {
 }
 
 // queueSubmission inserts the row (the authoritative daily, global and
-// per-user check), stages the bytes and posts the review card. If staging or
-// the post fails, the row and staged file are removed on a fresh context so
-// a failed post never uses up the day's slot, even after ctx has expired.
+// per-user check), stages the bytes, posts the review card and records its
+// message ID (see recordReviewCard). If any step after the insert fails, the
+// row and staged file are removed on a fresh context so a failed post never
+// uses up the day's slot, even after ctx has expired.
 func (h *Handler) queueSubmission(
 	ctx context.Context,
 	sub models.Submission,
@@ -243,8 +244,9 @@ func (h *Handler) queueSubmission(
 		return reject(submitapi.StatusError, dayLabel)
 	}
 
-	if err := h.DB.SetSubmissionReviewMessage(ctx, subID, reviewCh, msg.ID); err != nil {
-		h.logf("submit save review message id failed sub=%d: %v", subID, err)
+	if !h.recordReviewCard(ctx, subID, reviewCh, msg.ID) {
+		h.rollbackSubmission(subID, sub.PendingKey)
+		return reject(submitapi.StatusError, dayLabel)
 	}
 
 	return submitapi.Result{
@@ -253,6 +255,34 @@ func (h *Handler) queueSubmission(
 		DayLabel:     dayLabel,
 		SubmissionID: subID,
 	}
+}
+
+// recordReviewCard saves the posted card's message ID, retrying once on a
+// fresh cleanupTimeout context because ctx may have just expired. If both
+// tries fail it deletes the card (best effort, when ReviewDeleter is set): a
+// card whose row is rolled back would leave dead review buttons. Returns
+// false in that case so the caller rolls back the row and file.
+func (h *Handler) recordReviewCard(ctx context.Context, subID int64, channelID, messageID string) bool {
+	err := h.DB.SetSubmissionReviewMessage(ctx, subID, channelID, messageID)
+	if err == nil {
+		return true
+	}
+	h.logf("submit save review message id failed sub=%d, retrying: %v", subID, err)
+
+	retryCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancel()
+	if err = h.DB.SetSubmissionReviewMessage(retryCtx, subID, channelID, messageID); err == nil {
+		return true
+	}
+	h.logf("submit save review message id retry failed sub=%d, removing card: %v", subID, err)
+
+	if h.ReviewDeleter != nil {
+		if err := h.ReviewDeleter(channelID, messageID); err != nil {
+			h.logf("submit delete review card failed sub=%d: %v", subID, err)
+		}
+	}
+
+	return false
 }
 
 // rollbackSubmission deletes a staged file (when pendingKey is set) and the

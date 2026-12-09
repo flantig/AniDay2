@@ -256,3 +256,10 @@ func SessionReviewPoster(s *discordgo.Session) ReviewPoster {
 		return s.ChannelMessageSendComplex(channelID, msg)
 	}
 }
+
+// SessionReviewDeleter adapts s.ChannelMessageDelete for Handler.ReviewDeleter.
+func SessionReviewDeleter(s *discordgo.Session) func(channelID, messageID string) error {
+	return func(channelID, messageID string) error {
+		return s.ChannelMessageDelete(channelID, messageID)
+	}
+}

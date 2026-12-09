@@ -25,6 +25,7 @@ type Handler struct {
 	Blobs           store.BlobStore
 	AniList         AniListClient
 	ReviewPoster    ReviewPoster
+	ReviewDeleter   func(channelID, messageID string) error // removes an orphaned card; nil skips
 	ReviewChannelID string
 	OwnerUserID     string
 	Location        *time.Location

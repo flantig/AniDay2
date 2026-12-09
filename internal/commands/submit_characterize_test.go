@@ -101,6 +101,7 @@ func newSubmitHarness(t *testing.T) *submitHarness {
 
 	sh := &submitHarness{h: h, db: db, dir: dir, tr: tr, s: newMockDiscordSession(t, tr)}
 	h.ReviewPoster = SessionReviewPoster(sh.s)
+	h.ReviewDeleter = SessionReviewDeleter(sh.s)
 
 	return sh
 }

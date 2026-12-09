@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -290,6 +292,62 @@ func TestDailyLimitAcrossDSTChanges(t *testing.T) {
 		}
 		if hours := day.AddDate(0, 0, 1).Sub(day).Hours(); hours == 24 {
 			t.Fatalf("%s is not a DST transition day", day.Format("2006-01-02"))
+		}
+	}
+}
+
+// failReviewSaves makes the next n review message ID saves fail. RAISE(FAIL)
+// keeps the counter update made earlier in the same statement, so each
+// failed save uses up one.
+func failReviewSaves(t *testing.T, sh *submitHarness, n int) {
+	t.Helper()
+	for _, stmt := range []string{
+		`CREATE TABLE fail_review (n INTEGER NOT NULL)`,
+		fmt.Sprintf(`INSERT INTO fail_review (n) VALUES (%d)`, n),
+		`CREATE TRIGGER fail_review_save BEFORE UPDATE OF review_message_id ON submissions
+		WHEN (SELECT n FROM fail_review) > 0
+		BEGIN
+			UPDATE fail_review SET n = n - 1;
+			SELECT RAISE(FAIL, 'injected review save failure');
+		END`,
+	} {
+		if _, err := sh.db.SQL().Exec(stmt); err != nil {
+			t.Fatalf("inject failure: %v", err)
+		}
+	}
+}
+
+// TestReviewCardSaveRetry posts a card whose message ID save fails once (the
+// retry records it and the submission stands) or twice (the card is deleted,
+// the row and file are rolled back and the result is error).
+func TestReviewCardSaveRetry(t *testing.T) {
+	cases := []struct {
+		failures   int
+		want       string
+		wantDelete bool
+	}{
+		{1, submitapi.StatusOK, false},
+		{2, submitapi.StatusError, true},
+	}
+	for _, tc := range cases {
+		sh := newSubmitHarness(t)
+		failReviewSaves(t, sh, tc.failures)
+
+		res := sh.h.SubmitImage(context.Background(), serviceInput(charPNG(t), "12-08"))
+		if res.Status != tc.want {
+			t.Fatalf("%d failures: status %q, want %q", tc.failures, res.Status, tc.want)
+		}
+
+		deleted := false
+		for _, r := range sh.tr.snapshot() {
+			deleted = deleted || (r.Method == http.MethodDelete && strings.HasSuffix(r.Path, "/channels/rev-ch/messages/msg-1"))
+		}
+		pending, _ := sh.db.ListPendingByDayKey(context.Background(), "12-08")
+		if deleted != tc.wantDelete || (len(pending) == 0) != tc.wantDelete || (sh.pendingFiles(t) == 0) != tc.wantDelete {
+			t.Fatalf("%d failures: card deleted %v, rows %d, files %d", tc.failures, deleted, len(pending), sh.pendingFiles(t))
+		}
+		if !tc.wantDelete && pending[0].ReviewMessageID != "msg-1" {
+			t.Fatalf("retry did not record the message ID: %+v", pending[0])
 		}
 	}
 }
