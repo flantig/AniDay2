@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -46,5 +47,35 @@ func TestSubmissionUniqueErrMapsBothIndexes(t *testing.T) {
 
 	if got := submissionUniqueErr(errors.New("disk I/O error")); got != nil {
 		t.Fatalf("unrelated error mapped to %v", got)
+	}
+}
+
+// TestDailySlotQueryUsesPartialIndex pins the daily lookup to the partial
+// user/day index; without the submit_day != ” predicate SQLite scans.
+func TestDailySlotQueryUsesPartialIndex(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	rows, err := db.sql.Query(`EXPLAIN QUERY PLAN `+dailySlotQuery, "u1", "2026-12-08")
+	if err != nil {
+		t.Fatalf("EXPLAIN: %v", err)
+	}
+	defer rows.Close()
+
+	var plan []string
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+			t.Fatalf("scan plan: %v", err)
+		}
+		plan = append(plan, detail)
+	}
+	t.Logf("plan: %q", plan)
+	if !strings.Contains(strings.Join(plan, "\n"), "INDEX idx_submissions_user_day") {
+		t.Fatalf("daily lookup does not use idx_submissions_user_day: %q", plan)
 	}
 }

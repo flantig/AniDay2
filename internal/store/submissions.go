@@ -219,6 +219,11 @@ type rowQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// dailySlotQuery repeats the partial index predicate (submit_day != ”) so
+// SQLite can use idx_submissions_user_day instead of scanning the table.
+const dailySlotQuery = `SELECT EXISTS(SELECT 1 FROM submissions
+	WHERE submitter_id = ? AND submit_day = ? AND submit_day != '')`
+
 // hasSubmissionOnDay runs the daily-limit lookup on q, which is the pool for
 // HasSubmissionOnDay and the pinned transaction conn for CreateSubmission, so
 // both paths share one query and one definition of "used the day's slot".
@@ -228,12 +233,7 @@ func hasSubmissionOnDay(ctx context.Context, q rowQuerier, submitterID, day stri
 	}
 
 	var exists bool
-	err := q.QueryRowContext(
-		ctx,
-		`SELECT EXISTS(SELECT 1 FROM submissions WHERE submitter_id = ? AND submit_day = ?)`,
-		submitterID,
-		day,
-	).Scan(&exists)
+	err := q.QueryRowContext(ctx, dailySlotQuery, submitterID, day).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("store: check daily submission: %w", err)
 	}
