@@ -35,11 +35,20 @@ type submitHandler struct {
 	log    *log.Logger
 }
 
-// ServeHTTP reads the whole capped body (the signature covers it), verifies
-// the HMAC, decodes the multipart meta and image, and returns SubmitImage's
-// Result as JSON with 200 for every business outcome. Transport problems map
-// to 413 (oversize), 401 (bad or stale signature) and 400 (malformed).
+// ServeHTTP rejects a missing, stale or malformed timestamp or signature
+// header with 401 before reading anything, then reads the whole capped body,
+// verifies the HMAC over Content-Type and body, decodes the multipart meta
+// and image, and returns SubmitImage's Result as JSON with 200 for every
+// business outcome. Other transport problems map to 413 (oversize) and 400
+// (malformed). One clock reading serves both checks.
 func (sh *submitHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	tsHdr, sigHdr := r.Header.Get(submitapi.HeaderTimestamp), r.Header.Get(submitapi.HeaderSignature)
+	if err := submitapi.CheckHeaders(tsHdr, sigHdr, now); err != nil {
+		sh.fail(w, http.StatusUnauthorized, err)
+		return
+	}
+
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
 		var maxErr *http.MaxBytesError
@@ -51,19 +60,13 @@ func (sh *submitHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = submitapi.Verify(
-		sh.secret,
-		r.Header.Get(submitapi.HeaderTimestamp),
-		r.Header.Get(submitapi.HeaderSignature),
-		body,
-		time.Now(),
-	)
-	if err != nil {
+	contentType := r.Header.Get("Content-Type")
+	if err := submitapi.Verify(sh.secret, tsHdr, sigHdr, contentType, body, now); err != nil {
 		sh.fail(w, http.StatusUnauthorized, err)
 		return
 	}
 
-	in, err := decodeSubmission(r.Header.Get("Content-Type"), body)
+	in, err := decodeSubmission(contentType, body)
 	switch {
 	case errors.Is(err, errTooLarge):
 		sh.fail(w, http.StatusRequestEntityTooLarge, err)
