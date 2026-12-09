@@ -149,3 +149,29 @@ func TestReadOrientationRoundTrip(t *testing.T) {
 		t.Fatalf("out-of-range orientation read as %d", got)
 	}
 }
+
+// TestStripJPEGSkipsJunkBetweenSegments puts non-0xFF bytes and a stuffed
+// FF 00 between header segments, as some encoders do. libjpeg and Go's
+// image/jpeg skip them with a warning, so stripping must too, and the
+// output must equal stripping the clean file.
+func TestStripJPEGSkipsJunkBetweenSegments(t *testing.T) {
+	clean := taggedJPEG(t, tagOrientation, 6)
+	cut := 2 + 2 + int(binary.BigEndian.Uint16(clean[4:])) // just past the Exif APP1
+	junk := []byte{0x00, 0x12, 0x34, 0xFF, 0x00, 0xAB}
+	src := append(append(append([]byte{}, clean[:cut]...), junk...), clean[cut:]...)
+
+	want, err := StripMetadata(context.Background(), clean)
+	if err != nil {
+		t.Fatalf("strip clean: %v", err)
+	}
+	got, err := StripMetadata(context.Background(), src)
+	if err != nil {
+		t.Fatalf("strip with junk: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("junk changed the stripped output")
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(got)); err != nil {
+		t.Fatalf("stripped JPEG does not decode: %v", err)
+	}
+}

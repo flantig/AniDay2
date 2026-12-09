@@ -61,26 +61,34 @@ type jpegSegment struct {
 	payload  []byte // bytes after the length field
 }
 
-// readJPEGSegment expects 0xFF at pos, skips 0xFF fill bytes and reads one
-// marker. Standalone markers (RSTn, TEM, EOI) have no length or payload;
-// a stray SOI or 0x00 marker is invalid, and a length running past the
-// data is truncation.
+// readJPEGSegment reads the next marker at or after pos the way libjpeg's
+// next_marker does: extraneous non-0xFF bytes are skipped, then 0xFF fill
+// bytes, and a stuffed FF 00 outside a scan is junk too, so junk never
+// reaches the output. Standalone markers (RSTn, TEM, EOI) have no length or
+// payload; a stray SOI is invalid, and running out of data while searching
+// or a length past the data is truncation.
 func readJPEGSegment(data []byte, pos int) (jpegSegment, error) {
-	if pos >= len(data) || data[pos] != 0xFF {
-		return jpegSegment{}, fmt.Errorf("%w: expected JPEG marker at %d", ErrInvalidImage, pos)
-	}
-	for pos < len(data) && data[pos] == 0xFF {
+	for {
+		for pos < len(data) && data[pos] != 0xFF {
+			pos++
+		}
+		for pos < len(data) && data[pos] == 0xFF {
+			pos++
+		}
+		if pos >= len(data) {
+			return jpegSegment{}, errTruncated
+		}
+		if data[pos] != 0x00 {
+			break
+		}
 		pos++
-	}
-	if pos+1 > len(data) {
-		return jpegSegment{}, errTruncated
 	}
 
 	seg := jpegSegment{marker: data[pos], lengthAt: pos + 1, end: pos + 1}
 	switch m := seg.marker; {
 	case m == jpegEOI, m >= 0xD0 && m <= 0xD7, m == 0x01:
 		return seg, nil
-	case m == 0x00, m == jpegSOI:
+	case m == jpegSOI:
 		return jpegSegment{}, fmt.Errorf("%w: unexpected JPEG marker 0x%02X", ErrInvalidImage, m)
 	}
 
