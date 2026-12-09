@@ -25,8 +25,8 @@ type validatedSubmit struct {
 
 // validateSubmitInput runs the Discord-only /submit checks (submissions
 // enabled, date parsing, attachment present, size <= submitapi.MaxImageBytes,
-// Discord CDN URL) before deferring or downloading. Every other rule,
-// including account age and the daily limit, lives in SubmitImage.
+// Discord CDN URL) before deferring or downloading. Every other rule lives
+// in SubmitImage; handleSubmit only pre-checks the daily limit.
 func (h *Handler) validateSubmitInput(i *discordgo.InteractionCreate) (validatedSubmit, string) {
 	if strings.TrimSpace(h.ReviewChannelID) == "" {
 		return validatedSubmit{}, submitMessage(submitapi.StatusDisabled, "", 0)

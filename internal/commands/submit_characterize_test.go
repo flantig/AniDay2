@@ -133,12 +133,12 @@ func (sh *submitHarness) pendingFiles(t *testing.T) int {
 	return len(files)
 }
 
-func (sh *submitHarness) seed(t *testing.T, userID, sha, dayKey string) {
+func (sh *submitHarness) seed(t *testing.T, userID, sha, dayKey, submitDay string) {
 	t.Helper()
 	sub := models.Submission{
 		Month: 12, Day: 8, DayKey: dayKey,
 		PendingKey: "seed_" + sha, SHA256: sha, PHash: "ffffffffffffffff",
-		Width: 1, Height: 1, SubmitterID: userID,
+		Width: 1, Height: 1, SubmitterID: userID, SubmitDay: submitDay,
 	}
 	if _, err := sh.db.CreateSubmission(context.Background(), &sub, 0, 0); err != nil {
 		t.Fatalf("seed submission: %v", err)
@@ -300,7 +300,7 @@ func TestSubmitCharacterizeRejections(t *testing.T) {
 		{
 			name:     "duplicate pending image for the day",
 			body:     img,
-			seed:     func(t *testing.T, sh *submitHarness) { sh.seed(t, "u2", imgSHA, "12-08") },
+			seed:     func(t *testing.T, sh *submitHarness) { sh.seed(t, "u2", imgSHA, "12-08", "") },
 			want:     "Thanks for the submission! We really appreciate it, though this image already exists for December 08.",
 			wantRows: 1, wantCDN: true, // only the seeded u2 row
 		},
@@ -309,7 +309,7 @@ func TestSubmitCharacterizeRejections(t *testing.T) {
 			body: img,
 			seed: func(t *testing.T, sh *submitHarness) {
 				for n := range maxGlobalPending {
-					sh.seed(t, fmt.Sprintf("other-%d", n), fmt.Sprintf("sha-%d", n), "01-01")
+					sh.seed(t, fmt.Sprintf("other-%d", n), fmt.Sprintf("sha-%d", n), "01-01", "")
 				}
 			},
 			want:     "The moderation queue is currently full (100 pending submissions). Please try again later.",
@@ -320,11 +320,18 @@ func TestSubmitCharacterizeRejections(t *testing.T) {
 			body: img,
 			seed: func(t *testing.T, sh *submitHarness) {
 				for n := range maxUserPending {
-					sh.seed(t, charUser, fmt.Sprintf("sha-%d", n), "01-01")
+					sh.seed(t, charUser, fmt.Sprintf("sha-%d", n), "01-01", "")
 				}
 			},
 			want:     "You already have 5 submissions awaiting review. Please wait for them to be reviewed first.",
 			wantRows: 0, wantCDN: true,
+		},
+		{
+			name:     "already submitted today skips the download",
+			body:     img,
+			seed:     func(t *testing.T, sh *submitHarness) { sh.seed(t, charUser, "sha-today", "01-01", "2026-12-08") },
+			want:     submitMessage(submitapi.StatusDailyLimit, "", 0),
+			wantRows: 0, wantCDN: false,
 		},
 		{
 			name:     "review card post fails",

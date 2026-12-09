@@ -84,9 +84,7 @@ func (h *Handler) SubmitImage(parent context.Context, in SubmitInput) submitapi.
 }
 
 // admitSubmission runs the cheap checks that need no image work and builds
-// the submission row. submit_day is today's date in h.Location, so the daily
-// limit rolls over at local midnight like the daily post. The DB read here
-// is only a pre-check; CreateSubmission enforces the limit authoritatively.
+// the submission row, whose submit_day comes from usedTodaysSlot.
 func (h *Handler) admitSubmission(ctx context.Context, in SubmitInput) (models.Submission, submitapi.Result) {
 	if strings.TrimSpace(h.ReviewChannelID) == "" || h.ReviewPoster == nil {
 		return models.Submission{}, reject(submitapi.StatusDisabled, "")
@@ -103,8 +101,7 @@ func (h *Handler) admitSubmission(ctx context.Context, in SubmitInput) (models.S
 	}
 	dayLabel := helpers.FormatDayLabel(in.DayKey)
 
-	submitDay := now.Format("2006-01-02")
-	taken, err := h.DB.HasSubmissionOnDay(ctx, in.SubmitterID, submitDay)
+	submitDay, taken, err := h.usedTodaysSlot(ctx, in.SubmitterID, now)
 	if err != nil {
 		h.logf("submit daily limit check failed: %v", err)
 		return models.Submission{}, reject(submitapi.StatusError, dayLabel)
@@ -131,6 +128,17 @@ func (h *Handler) admitSubmission(ctx context.Context, in SubmitInput) (models.S
 		Source:        in.Source,
 		SubmitDay:     submitDay,
 	}, submitapi.Result{}
+}
+
+// usedTodaysSlot runs the one-per-day lookup for submitterID. submit_day is
+// now's date in h.Location, so the limit rolls over at local midnight like
+// the daily post; it is returned for the new row. The lookup is only a
+// pre-check: CreateSubmission enforces the limit authoritatively.
+func (h *Handler) usedTodaysSlot(ctx context.Context, submitterID string, now time.Time) (submitDay string, taken bool, err error) {
+	submitDay = now.Format("2006-01-02")
+	taken, err = h.DB.HasSubmissionOnDay(ctx, submitterID, submitDay)
+
+	return submitDay, taken, err
 }
 
 // processImage holds the decode semaphore across StripMetadata (which may
