@@ -196,6 +196,11 @@ func TestSubmitTransportErrors(t *testing.T) {
 			m.SubmitterID = "abc"
 			return []part{metaPart(t, m), {"image", img}}
 		}, http.StatusBadRequest},
+		{"non-canonical submitter", testSecret, now, func(t *testing.T) []part {
+			m := validMeta()
+			m.SubmitterID = "0" + oldUser
+			return []part{metaPart(t, m), {"image", img}}
+		}, http.StatusBadRequest},
 		{"meta over 4 KiB", testSecret, now, func(t *testing.T) []part {
 			m := validMeta()
 			m.Title = strings.Repeat("x", submitapi.MaxMetaBytes)

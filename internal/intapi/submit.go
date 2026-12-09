@@ -86,9 +86,10 @@ func (sh *submitHandler) fail(w http.ResponseWriter, status int, err error) {
 }
 
 // decodeSubmission parses the signed multipart body into a SubmitInput with
-// Source forced to web. meta must be JSON within MaxMetaBytes with a numeric
-// submitter ID; image must be non-empty and within MaxImageBytes (else
-// errTooLarge). Name and title are cut to their rune caps.
+// Source forced to web. meta must be JSON within MaxMetaBytes with a
+// canonical decimal submitter ID (no sign or leading zeros); image must be
+// non-empty and within MaxImageBytes (else errTooLarge). Name and title are
+// cut to their rune caps.
 func decodeSubmission(contentType string, body []byte) (commands.SubmitInput, error) {
 	parts, err := readParts(contentType, body)
 	if err != nil {
@@ -99,7 +100,7 @@ func decodeSubmission(contentType string, body []byte) (commands.SubmitInput, er
 	if err := json.Unmarshal(parts["meta"], &meta); err != nil {
 		return commands.SubmitInput{}, fmt.Errorf("%w: meta: %v", errMalformed, err)
 	}
-	if _, err := strconv.ParseUint(meta.SubmitterID, 10, 64); err != nil {
+	if n, err := strconv.ParseUint(meta.SubmitterID, 10, 64); err != nil || strconv.FormatUint(n, 10) != meta.SubmitterID {
 		return commands.SubmitInput{}, fmt.Errorf("%w: submitter_id", errMalformed)
 	}
 	if len(parts["image"]) == 0 {
