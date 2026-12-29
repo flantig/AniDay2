@@ -1,0 +1,16 @@
+# dupe-css baseline: rule fingerprint count. Regenerate with --write-baseline.
+repeated-number 6f6ead94a7a2 32  # internal/media/gif_palette.go:139
+repeated-number a91b4da7b1e9 11  # internal/media/apng.go:44
+repeated-number e382caa49268 53  # internal/commands/submit_input.go:73
+repeated-string 0dade0a1f8a0 9  # internal/commands/handler.go:49
+repeated-string 50ab7e4f4c42 4  # internal/helpers/format.go:72
+repeated-string 52edca1c689d 5  # internal/commands/registry.go:98
+repeated-string 60bbc1a3be19 22  # internal/anilist/transport.go:103
+repeated-string 65902b41d19a 3  # internal/commands/submit_modal_codec.go:51
+repeated-string b43f3395ce2d 3  # internal/commands/submit_modal_codec.go:32
+repeated-string b95a1f293491 3  # internal/commands/submit_approve.go:31
+repeated-string c1c67ce25eb0 5  # internal/anilist/transport.go:102
+repeated-string c2aebe4c05cb 5  # internal/intapi/covers_io.go:80
+repeated-string eaf59b90b5f9 10  # internal/anilist/transport.go:103
+repeated-string f6de64524496 4  # internal/intapi/covers_io.go:79
+repeated-string f9fcb0254021 6  # internal/commands/submit_approve.go:35
